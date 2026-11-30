@@ -101,6 +101,22 @@ main{flex:1;display:flex;min-height:0}
 .toast b{color:#f2c14e;font-weight:600}
 .toast span{color:#8ea3b2}
 
+.stage-pause{
+  position:absolute;right:28px;top:30px;z-index:7;
+  height:32px;padding:0 14px;border-radius:10px;border:1px solid #2e4553;
+  background:rgba(14,23,30,.92);color:#cfe3ef;font-size:12px;letter-spacing:.5px;
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  backdrop-filter:blur(6px);box-shadow:0 8px 24px rgba(0,0,0,.25);
+  transition:.15s;cursor:pointer;
+}
+.stage-pause::before{
+  content:"";width:9px;height:10px;flex:none;
+  background:linear-gradient(90deg,#cfe3ef 0 3px,transparent 3px 6px,#cfe3ef 6px 9px);
+}
+.stage-pause:hover{background:#1c3340;border-color:#4d7d94;color:#fff}
+.stage-pause.is-paused{border-color:#f2c14e;color:#f2c14e}
+.stage-pause.is-paused::before{background:#f2c14e;clip-path:polygon(0 0,100% 50%,0 100%)}
+
 /* ---------- 建造 / 灯头浮窗 ---------- */
 .build-btn{
   position:absolute;left:18px;bottom:62px;z-index:6;

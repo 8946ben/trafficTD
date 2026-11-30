@@ -75,6 +75,7 @@ const Network = {
     this.buildSites = [];
     this.pedRoutes = [];
     this.roadY = level.roadY || 0;
+    this.cross = null;
 
     if (this.layout === 'single') {
       this.offices = level.offices.map(p => ({ x: p.x, y: p.y, home: p.home || 0 }));
@@ -84,6 +85,8 @@ const Network = {
       this.makeSingleBlocks(level.seed);
     } else if (this.layout === 'cross') {
       this.cross = { x: level.crossX || CFG.W / 2, y: this.roadY };
+      this.crossMinX = level.crossMinX !== undefined ? level.crossMinX : 90;
+      this.crossMaxX = level.crossMaxX !== undefined ? level.crossMaxX : CFG.W - 90;
       this.offices = level.offices.map(p => ({ x: p.x, y: p.y }));
       this.homes = level.homes.map(p => ({ x: p.x, y: p.y }));
       this.intersections.push({
@@ -368,13 +371,15 @@ const Network = {
     return { pts, cum, length: cum[cum.length - 1], stops, dir };
   },
 
-  makeSingleRoute(kind) {
+  makeSingleRoute(kind, level) {
     const off = kind === 'car' ? CFG.CAR_OFF : CFG.BIKE_OFF;
-    const y = this.roadY + off;
-    const sx = -24;
-    const ex = CFG.W + 24;
+    const twoWay = !!(level && level.twoWay);
+    const dir = twoWay && Math.random() < 0.5 ? 'W' : 'E';
+    const y = dir === 'W' ? this.roadY - off : this.roadY + off;
+    const sx = dir === 'W' ? CFG.W + 24 : -24;
+    const ex = dir === 'W' ? -24 : CFG.W + 24;
 
-    return this.finishRoute([[sx, y], [ex, y]], [], 'E');
+    return this.finishRoute([[sx, y], [ex, y]], [], dir);
   },
 
   makeCrossRoute(kind, level) {
@@ -459,7 +464,7 @@ const Network = {
   },
 
   makeRoute(kind, level) {
-    if (this.layout === 'single') return this.makeSingleRoute(kind);
+    if (this.layout === 'single') return this.makeSingleRoute(kind, level);
     if (this.layout === 'cross') return this.makeCrossRoute(kind, level);
 
     const off = kind === 'car' ? CFG.CAR_OFF : CFG.BIKE_OFF;

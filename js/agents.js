@@ -31,6 +31,7 @@ class Vehicle {
   constructor(kind, route, profile, maxPatience) {
     this.kind = kind;
     this.route = route;
+    this.laneSide = route.dir === 'W' ? 'north' : 'south';
     this.base = profile.base;
     this.speedFactor = sampleSpeedFactor(profile.sd);
     this.s = 0;
@@ -47,6 +48,8 @@ class Vehicle {
     this.checkedMalls = new Set();
     this.shopping = null;
     this.mallTimer = 0;
+    this.shopElapsed = 0;
+    this.shopLane = null;
   }
 
   pos() {
@@ -66,10 +69,29 @@ class Vehicle {
     };
   }
 
+  // 进商场时从车道平滑驶向临街门口，停留后原路驶回
+  drawPos() {
+    if (!this.shopping) return this.pos();
+    const lane = this.shopLane || this.pos();
+    const wid = this.kind === 'car' ? CFG.CAR_W : 5;
+    const parkY = this.shopping.side === 'south'
+      ? Network.roadY + CFG.HALF - wid / 2
+      : Network.roadY - CFG.HALF + wid / 2;
+    const kIn = Math.min(1, this.shopElapsed / 0.6);
+    const kOut = Math.min(1, Math.max(0, this.mallTimer) / 0.6);
+    const k = Math.min(kIn, kOut);
+    return {
+      x: lane.x + (this.shopping.x - lane.x) * k,
+      y: lane.y + (parkY - lane.y) * k,
+      angle: 0
+    };
+  }
+
   update(dt, game) {
     if (this.shopping) {
       this.patience = this.maxPatience;
       this.v = 0;
+      this.shopElapsed += dt;
       this.mallTimer -= dt;
       if (this.mallTimer <= 0) {
         const m = this.shopping;
@@ -78,18 +100,22 @@ class Vehicle {
         game.pushText(p.x, p.y, `+${m.pay}`, '#f2c14e');
         this.patience = this.maxPatience;
         this.shopping = null;
+        this.shopLane = null;
+        this.shopElapsed = 0;
       }
       return;
     }
 
     const p = this.pos();
     for (const m of game.malls) {
-      if (m.side !== 'south' || this.checkedMalls.has(m.id)) continue;
+      if (m.side !== this.laneSide || this.checkedMalls.has(m.id)) continue;
       if (Math.abs(p.x - m.x) > 12) continue;
       this.checkedMalls.add(m.id);
       if (Math.random() < m.vehicleChance) {
         this.shopping = m;
         this.mallTimer = m.dwell;
+        this.shopElapsed = 0;
+        this.shopLane = { x: p.x, y: p.y, angle: p.angle };
         this.v = 0;
         this.patience = this.maxPatience;
         return;
@@ -106,7 +132,8 @@ class Vehicle {
     }
 
     // 十字路口：按灯头停车，并礼让仍在冲突方向过街的行人
-    const front = p.x + this.len / 2;
+    const west = this.route.dir === 'W';
+    const front = west ? p.x - this.len / 2 : p.x + this.len / 2;
     let brakeAt = Infinity;
     const stop = this.route.stops && this.route.stops[this.stopIdx];
     if (stop) {
@@ -126,7 +153,9 @@ class Vehicle {
     // 即使已转红，只要斑马线上还有人，车辆继续礼让
     for (const h of game.signals) {
       if (h.kind !== 'crossing') continue;
-      const d = (h.x - CFG.XING_STOP) - front;
+      const d = west
+        ? front - (h.x + CFG.XING_STOP)
+        : (h.x - CFG.XING_STOP) - front;
       if (d < 0 || d > 90) continue;
       const occupied = game.peds.some(q =>
         q.state === 'cross' && !q.onBridge &&
@@ -258,7 +287,6 @@ class Ped {
     switch (this.state) {
       case 'toCurb':
         if (this.stepToward(sx, walkN, move)) {
-          this.riding = false;
           this.state = 'choose';
         }
         break;
@@ -360,6 +388,9 @@ class CrossPed {
     this.maxPatience = maxPatience || CFG.TD.patience.ped;
     this.patience = this.maxPatience;
     this.wait = 0;
+    this.checkedStores = new Set();
+    this.shop = null;
+    this.shopTimer = 0;
   }
 
   pos() { return { x: this.x, y: this.y }; }
@@ -380,6 +411,40 @@ class CrossPed {
   update(dt, game) {
     if (this.done) return;
 
+    if (this.state === 'inside') {
+      this.waiting = false;
+      this.patience = this.maxPatience;
+      this.shopTimer -= dt;
+      if (this.shopTimer <= 0) {
+        if (this.shop) {
+          game.funds += this.shop.pay;
+          game.pushText(this.shop.x, this.y, `+${this.shop.pay}`, '#f2c14e');
+        }
+        this.patience = this.maxPatience;
+        this.shop = null;
+        this.state = 'walk';
+      }
+      return;
+    }
+
+    if (this.state === 'toStore') {
+      this.waiting = false;
+      this.patience -= dt * CFG.TD.moveDrain;
+      const s = this.shop;
+      if (!s || !game.hasShop(s)) {
+        this.shop = null;
+        this.state = 'walk';
+        return;
+      }
+      const doorY = s.side === 'north' ? Network.roadY - CFG.HALF : Network.roadY + CFG.HALF;
+      if (this.stepToward(s.x, doorY, this.speed * dt)) {
+        this.state = 'inside';
+        this.shopTimer = s.dwell;
+        this.patience = this.maxPatience;
+      }
+      return;
+    }
+
     if (this.waiting) this.wait += dt;
     this.patience -= dt * (this.waiting ? CFG.TD.waitDrain : CFG.TD.moveDrain);
     this.waiting = false;
@@ -388,6 +453,23 @@ class CrossPed {
     if (!seg) {
       this.done = true;
       return;
+    }
+
+    if (seg.type === 'walk' && !this.crossing) {
+      const walkN = Network.roadY - CFG.WALK_OFF;
+      const walkS = Network.roadY + CFG.WALK_OFF;
+      for (const s of game.stores) {
+        if (this.checkedStores.has(s.id)) continue;
+        const line = s.side === 'north' ? walkN : walkS;
+        if (Math.abs(this.y - line) > 10) continue;
+        if (Math.abs(this.x - s.x) > (s.w || CFG.STORE.w) / 2 + 4) continue;
+        this.checkedStores.add(s.id);
+        if (Math.random() < s.chance) {
+          this.shop = s;
+          this.state = 'toStore';
+          return;
+        }
+      }
     }
 
     if (seg.type === 'cross' && !this.crossing) {

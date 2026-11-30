@@ -229,9 +229,10 @@ const LEVELS = [
   {
     layout: 'single',
     name: '商圈周末',
-    brief: '撑过 150 秒：商场能同时接待行人和车辆，但过街设施仍不可少。',
+    brief: '撑过 150 秒：双向车流穿过商圈，两侧商场分别接待同向车辆与行人，过街设施仍不可少。',
     duration: 150,
     roadY: 400,
+    twoWay: true,
 
     crossMinX: 70,
     crossMaxX: 930,
@@ -268,7 +269,7 @@ const LEVELS = [
       { x: 813, y: 335, home: 1 }
     ],
     homes: [{ x: 63, y: 450 }, { x: 313, y: 450 }],
-    buildables: ['crossing', 'bridge', 'bikeshare'],
+    buildables: ['crossing', 'bridge', 'bikeshare', 'store'],
     startFunds: 120,
     lightGreen: 45,
     patience: { ped: 30, car: 90, bike: 85 },
@@ -281,22 +282,24 @@ const LEVELS = [
   {
     layout: 'cross',
     name: '中央路口',
-    brief: '撑过 150 秒：左上写字楼的居民要去另外三个角；直行、转弯、行人要分相位放行，冲突流向同时绿会扣满意度。',
+    brief: '撑过 150 秒：先建造 5 个路口灯头，再给直行、转弯、行人分相位；横向街道可建便利店补给耐心。',
     duration: 150,
     roadY: 400,
     crossX: 500,
 
     offices: [{ x: 188, y: 335 }],
     homes: [{ x: 813, y: 250 }, { x: 313, y: 450 }, { x: 813, y: 450 }],
-    buildables: [],
-    startFunds: 0,
+    buildables: ['store'],
+    startFunds: 180,
+    buildHeads: true,
+    headCost: 25,
 
     patience: { ped: 70, car: 90, bike: 85 },
     incomeScale: 0.35,
     conflictDrain: 2,
     turnProb: 0.25,
 
-    // 默认南北直行提前，和东西/东西行人冲突；玩家必须重新配时
+    // 建成后的初始配时（南北直行提前，和东西/东西行人冲突，需要玩家自行调整）
     heads: {
       ew:    { green: 10, start: 0 },
       pedew: { green: 16, start: 0 },

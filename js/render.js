@@ -340,6 +340,33 @@ function drawCrossSignals(ctx, game) {
     }
   }
 
+  if (game.level.buildHeads) {
+    for (const move of CROSS_HEAD_MOVES) {
+      if (game.headForMove(move)) continue;
+      const s = game.crossSlotPos(move);
+      if (!s) continue;
+      const hov = game.hoverSlot === move;
+      ctx.save();
+      ctx.fillStyle = 'rgba(20,28,35,.32)';
+      rr(ctx, s.x, s.y, 24, 34, 7);
+      ctx.fill();
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = hov ? 1.8 : 1.2;
+      ctx.strokeStyle = hov ? 'rgba(242,193,78,.95)' : 'rgba(255,255,255,.45)';
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = hov ? '#f6edcf' : 'rgba(214,230,240,.82)';
+      ctx.font = '700 14px "Segoe UI","Microsoft YaHei",sans-serif';
+      ctx.fillText('+', s.x + 12, s.y + 16);
+      ctx.font = '600 8px "Segoe UI","Microsoft YaHei",sans-serif';
+      ctx.fillText(CROSS_HEAD_LABEL[move] || '', s.x + 12, s.y + 28);
+      ctx.fillStyle = 'rgba(242,193,78,.9)';
+      ctx.fillText(String(game.level.headCost || 0), s.x + 12, s.y + 44);
+      ctx.restore();
+    }
+  }
+
   if (game.conflicts > 0) {
     ctx.strokeStyle = 'rgba(240,104,107,.9)';
     ctx.lineWidth = 3;
@@ -386,8 +413,8 @@ function drawCrossing(ctx, game, head) {
 }
 
 /* ---------------- 交通参与者 ---------------- */
-function drawVehicle(ctx, v) {
-  const p = v.pos();
+function drawVehicle(ctx, v, at) {
+  const p = at || v.pos();
   const len = v.kind === 'car' ? CFG.CAR_LEN : CFG.BIKE_LEN;
   const wid = v.kind === 'car' ? CFG.CAR_BODY_W : 5;
 
@@ -441,13 +468,18 @@ function drawPed(ctx, ped, t) {
 
   if (ped.riding) {
     ctx.strokeStyle = '#2f8f86';
+    ctx.fillStyle = '#2f8f86';
     ctx.lineWidth = 1.3;
     ctx.beginPath();
-    ctx.arc(p.x - 2.6, p.y + 2.6, 2, 0, Math.PI * 2);
-    ctx.arc(p.x + 2.6, p.y + 2.6, 2, 0, Math.PI * 2);
-    ctx.moveTo(p.x - 2.6, p.y + 2.6);
-    ctx.lineTo(p.x, p.y - 0.4);
-    ctx.lineTo(p.x + 2.6, p.y + 2.6);
+    ctx.arc(p.x - 3.8, p.y + 3.4, 2.3, 0, Math.PI * 2);
+    ctx.arc(p.x + 3.8, p.y + 3.4, 2.3, 0, Math.PI * 2);
+    ctx.stroke();
+    rr(ctx, p.x - 4.6, p.y + 1.6, 9.2, 1.8, 0.9);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(p.x - 3.8, p.y + 3.4);
+    ctx.lineTo(p.x, p.y + 0.6);
+    ctx.lineTo(p.x + 3.8, p.y + 3.4);
     ctx.stroke();
   }
 
@@ -617,11 +649,16 @@ function drawMall(ctx, m) {
   rr(ctx, r.x + r.w - 14, north ? r.y + 4 : r.y + 7, 6, 5, 1);
   ctx.fill();
 
-  ctx.fillStyle = '#3f5477';
+  ctx.fillStyle = m.acceptsCars ? '#2f5f9e' : '#3f5477';
   ctx.font = '700 8px "Segoe UI","Microsoft YaHei",sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('商场', r.x + r.w / 2, north ? r.y + 8 : r.y + 12);
+  ctx.fillText(m.acceptsCars ? '商场·车' : '商场', r.x + r.w / 2, north ? r.y + 8 : r.y + 12);
   ctx.textAlign = 'start';
+
+  if (m.acceptsCars) {
+    ctx.fillStyle = '#3b6fb0';
+    ctx.fillRect(r.x + r.w / 2 - 5, north ? r.y + r.h - 0.5 : r.y - 1.5, 10, 2);
+  }
 }
 
 function drawBridge(ctx, b) {
@@ -675,9 +712,9 @@ function drawBridge(ctx, b) {
   ctx.textAlign = 'start';
 }
 
-function drawPatienceBar(ctx, a, yOff) {
+function drawPatienceBar(ctx, a, yOff, at) {
   if (!a.maxPatience) return;
-  const p = a.pos();
+  const p = at || a.pos();
   const ratio = Math.max(0, Math.min(1, a.patience / a.maxPatience));
   const w = 16, h = 2.6;
   const x = p.x - w / 2, y = p.y - yOff;
@@ -729,9 +766,9 @@ function drawScene(ctx, game) {
     drawPatienceBar(ctx, ped, 8);
   }
   for (const v of game.vehicles) {
-    if (v.shopping) continue;
-    drawVehicle(ctx, v);
-    drawPatienceBar(ctx, v, 13);
+    const dp = v.drawPos();
+    drawVehicle(ctx, v, dp);
+    drawPatienceBar(ctx, v, 13, dp);
   }
   for (const b of game.bridges) drawBridge(ctx, b);
   for (const ped of game.peds) {
