@@ -1,9 +1,9 @@
 'use strict';
 
 /* ============================================================
-   交通参与者
-   Vehicle : 沿路线行驶，可在路口转向；跟驰 + 灯头
-   Ped     : 沿人行道行走，过街时查看对应的行人灯
+   交通参与者（塔防版）
+   Vehicle : 从左侧驶向右侧，遇前方人行横道“行人绿灯”停车
+   Ped     : 从写字楼出发，走到最近的人行横道过街，再进居民楼
    ============================================================ */
 
 const CAR_COLORS = ['#e6b455', '#6fa8dc', '#df7f7c', '#8fcf9f', '#b3a1d8', '#7fd0cb', '#e8e3da', '#9aa9b8'];
@@ -28,7 +28,7 @@ function sampleSpeedFactor(sd) {
 }
 
 class Vehicle {
-  constructor(kind, route, profile) {
+  constructor(kind, route, profile, maxPatience) {
     this.kind = kind;
     this.route = route;
     this.base = profile.base;
@@ -42,7 +42,11 @@ class Vehicle {
     this.color = CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)];
     this.aid = 0;
     this._seg = 0;
-    this.isTurning = false;
+    this.maxPatience = maxPatience || CFG.TD.patience[kind];
+    this.patience = this.maxPatience;
+    this.checkedMalls = new Set();
+    this.shopping = null;
+    this.mallTimer = 0;
   }
 
   pos() {
@@ -63,45 +67,77 @@ class Vehicle {
   }
 
   update(dt, game) {
+    if (this.shopping) {
+      this.patience = this.maxPatience;
+      this.v = 0;
+      this.mallTimer -= dt;
+      if (this.mallTimer <= 0) {
+        const m = this.shopping;
+        game.funds += m.pay;
+        const p = this.pos();
+        game.pushText(p.x, p.y, `+${m.pay}`, '#f2c14e');
+        this.patience = this.maxPatience;
+        this.shopping = null;
+      }
+      return;
+    }
+
+    const p = this.pos();
+    for (const m of game.malls) {
+      if (m.side !== 'south' || this.checkedMalls.has(m.id)) continue;
+      if (Math.abs(p.x - m.x) > 12) continue;
+      this.checkedMalls.add(m.id);
+      if (Math.random() < m.vehicleChance) {
+        this.shopping = m;
+        this.mallTimer = m.dwell;
+        this.v = 0;
+        this.patience = this.maxPatience;
+        return;
+      }
+    }
+
     const sp = CFG.SPEED[this.kind];
     let target = this.base * this.speedFactor;
 
-    // 跟驰：几何前车检测
+    // 跟驰
     const gap = game.leaderGap(this);
     if (gap < Infinity) {
       target = Math.min(target, Math.max(0, (gap - 4) * 1.7));
     }
 
-    // 灯头
-    const stops = this.route.stops;
-    while (this.stopIdx < stops.length &&
-           this.s > stops[this.stopIdx].s - this.len / 2 + 2) {
-      this.stopIdx++;
-    }
-    const passed = stops[this.stopIdx - 1];
-    this.isTurning = !!(passed && (passed.move === 'left' || passed.move === 'right') &&
-      this.s < passed.s + 60);
-
-    const stop = stops[this.stopIdx];
+    // 十字路口：按灯头停车，并礼让仍在冲突方向过街的行人
+    const front = p.x + this.len / 2;
+    let brakeAt = Infinity;
+    const stop = this.route.stops && this.route.stops[this.stopIdx];
     if (stop) {
-      const head = game.headForStop(stop);
-      if (head) {
-        const ph = head.phase(game.time);
-        const d = (stop.s - this.len / 2) - this.s;
-        let mustStop;
-        if (head.kind === 'crossing') {
-          mustStop = ph !== 'red';
-        } else {
-          mustStop = ph === 'red' || (ph === 'yellow' && d > 16);
-        }
-        if (mustStop) {
-          if (d > 0) {
-            target = Math.min(target, Math.sqrt(Math.max(0, 2 * sp.plan * (d - 1))));
-          } else {
-            target = 0;
-          }
+      const d = stop.s - (this.s + this.len / 2);
+      if (d < 0) {
+        this.stopIdx++;
+      } else if (d <= 100) {
+        const head = game.headForMove(stop.headType);
+        const blocked = game.pedInCrossBox(stop.headType);
+        if (!head || head.phase(game.time) !== 'green' || blocked) {
+          brakeAt = Math.min(brakeAt, d);
         }
       }
+    }
+
+    // 动态人行横道：行人绿灯期间在停止线前停车；
+    // 即使已转红，只要斑马线上还有人，车辆继续礼让
+    for (const h of game.signals) {
+      if (h.kind !== 'crossing') continue;
+      const d = (h.x - CFG.XING_STOP) - front;
+      if (d < 0 || d > 90) continue;
+      const occupied = game.peds.some(q =>
+        q.state === 'cross' && !q.onBridge &&
+        Math.abs(q.x - h.x) < CFG.CROSS_W + 4 &&
+        q.y > Network.roadY - CFG.ASPHALT &&
+        q.y < Network.roadY + CFG.ASPHALT + 2
+      );
+      if (h.phase(game.time) !== 'red' || occupied) brakeAt = Math.min(brakeAt, d);
+    }
+    if (brakeAt < Infinity) {
+      target = Math.min(target, Math.sqrt(Math.max(0, 2 * sp.plan * (brakeAt - 1))));
     }
 
     if (target < this.v) this.v = Math.max(target, this.v - sp.dec * dt);
@@ -109,75 +145,276 @@ class Vehicle {
     this.s += this.v * dt;
 
     if (this.v < 1.2) this.wait += dt;
+    this.patience -= dt * (this.v < 1.2 ? CFG.TD.waitDrain : CFG.TD.moveDrain);
     if (this.s >= this.route.length) this.done = true;
   }
 }
 
 class Ped {
-  constructor(route, startLeg, startD, profile) {
-    this.route = route;
-    this.legIdx = startLeg || 0;
-    this.d = startD || 0;
-    this.base = profile.base;
-    this.wait = 0;
+  constructor(profile, origin, dest, maxPatience) {
+    this.origin = origin;
+    this.dest = dest;
+    this.x = origin.x;
+    this.y = origin.y;
+    this.state = 'toCurb';   // toCurb | choose | toCross | wait | cross | toTarget | toDoor
+    this.crossX = null;
+    this.crossKind = null;
+    this.onBridge = false;
+    this.checkedStores = new Set();
+    this.shop = null;
+    this.shopTimer = 0;
+    this.resumeState = null;
+    this.checkedBikes = new Set();
+    this.riding = false;
+    this.bike = null;
     this.waiting = false;
-    this.committed = false;
     this.done = false;
     this.hue = Math.floor(Math.random() * 4);
     this.aid = 0;
+    this.base = profile.base;
     this.speedFactor = sampleSpeedFactor(profile.sd);
     this.speed = this.base * this.speedFactor;
+    this.maxPatience = maxPatience || CFG.TD.patience.ped;
+    this.patience = this.maxPatience;
+    this.wait = 0;
   }
 
-  canCross(leg, game) {
-    const head = game.headForPed(leg.loc);
-    if (!head) return true;              // 没装灯：自由通行
-    if (head.phase(game.time) !== 'green') return false;
-    const needTime = leg.crossLen / this.speed + 1.2;
-    return head.remaining(game.time) >= needTime;
+  pos() { return { x: this.x, y: this.y }; }
+
+  stepToward(tx, ty, dist) {
+    const dx = tx - this.x, dy = ty - this.y;
+    const d = Math.hypot(dx, dy);
+    if (d <= dist) {
+      this.x = tx;
+      this.y = ty;
+      return true;
+    }
+    this.x += dx / d * dist;
+    this.y += dy / d * dist;
+    return false;
   }
 
   update(dt, game) {
     if (this.done) return;
-    const legs = this.route.legs;
-    if (this.legIdx >= legs.length) { this.done = true; return; }
 
-    let move = this.speed * dt;
-    let guard = 0;
-
-    while (move > 0 && guard++ < 8) {
-      if (this.legIdx >= legs.length) { this.done = true; return; }
-      const leg = legs[this.legIdx];
-
-      if (leg.kind === 'cross' && !this.committed) {
-        if (!this.canCross(leg, game)) {
-          this.waiting = true;
-          this.wait += dt;
-          return;
+    if (this.state === 'inside') {
+      this.waiting = false;
+      this.patience = this.maxPatience;
+      this.shopTimer -= dt;
+      if (this.shopTimer <= 0) {
+        if (this.shop) {
+          game.funds += this.shop.pay;
+          game.pushText(this.shop.x, this.y, `+${this.shop.pay}`, '#f2c14e');
         }
-        this.committed = true;
-        this.waiting = false;
+        this.patience = this.maxPatience;
+        this.state = this.resumeState || 'choose';
+        this.shop = null;
+        this.resumeState = null;
+      }
+      return;
+    }
+
+    if (this.waiting) this.wait += dt;
+    this.patience -= dt * (this.waiting ? CFG.TD.waitDrain : CFG.TD.moveDrain);
+    this.waiting = false;
+
+    const move = this.speed * dt * (this.riding ? CFG.BIKE.speed : 1);
+    const walkN = Network.roadY - CFG.WALK_OFF;
+    const walkS = Network.roadY + CFG.WALK_OFF;
+    const sx = this.origin.x;
+    const tx = this.dest.x;
+    const ty = this.dest.y;
+
+    if (!this.riding && (this.state === 'toCurb' || this.state === 'toCross' || this.state === 'toTarget')) {
+      for (const k of game.bikeStations) {
+        if (this.checkedBikes.has(k.id)) continue;
+        const line = k.side === 'north' ? walkN : walkS;
+        if (Math.abs(this.y - line) > 10) continue;
+        if (Math.abs(this.x - k.x) > CFG.BIKE.w / 2 + 5) continue;
+        this.checkedBikes.add(k.id);
+        this.riding = true;
+        this.bike = k;
+        break;
+      }
+    }
+
+    if (!this.riding && !this.shop && (this.state === 'toCurb' || this.state === 'toCross' || this.state === 'toTarget')) {
+      const shops = game.stores.concat(game.malls);
+      for (const s of shops) {
+        if (this.checkedStores.has(s.id)) continue;
+        const line = s.side === 'north' ? walkN : walkS;
+        if (Math.abs(this.y - line) > 10) continue;
+        if (Math.abs(this.x - s.x) > (s.w || CFG.STORE.w) / 2 + 4) continue;
+        this.checkedStores.add(s.id);
+        if (Math.random() < s.chance) {
+          this.resumeState = this.state;
+          this.shop = s;
+          this.state = 'toStore';
+          break;
+        }
+      }
+    }
+
+    switch (this.state) {
+      case 'toCurb':
+        if (this.stepToward(sx, walkN, move)) {
+          this.riding = false;
+          this.state = 'choose';
+        }
+        break;
+
+      case 'toStore': {
+        const s = this.shop;
+        if (!s || !game.hasShop(s)) {
+          this.shop = null;
+          this.state = this.resumeState || 'choose';
+          break;
+        }
+        const doorY = s.side === 'north' ? Network.roadY - CFG.HALF : Network.roadY + CFG.HALF;
+        if (this.stepToward(s.x, doorY, move)) {
+          this.patience = this.maxPatience;
+          this.shopTimer = s.dwell;
+          this.state = 'inside';
+        }
+        break;
       }
 
-      const left = leg.len - this.d;
-      if (move < left) {
-        this.d += move;
-        return;
+      case 'choose': {
+        const c = game.bestCrossing(this.origin.x, this.dest.x);
+        if (!c) {
+          this.waiting = true;
+          break;
+        }
+        this.crossX = c.x;
+        this.crossKind = c.kind;
+        this.state = 'toCross';
+        break;
       }
-      move -= left;
-      this.legIdx++;
-      this.d = 0;
-      this.committed = false;
+
+      case 'toCross':
+        if (this.crossX == null) { this.state = 'choose'; break; }
+        if (this.stepToward(this.crossX, walkN, move)) {
+          this.riding = false;
+          this.state = 'wait';
+        }
+        break;
+
+      case 'wait': {
+        if (this.crossKind === 'bridge') {
+          if (!game.bridgeAtX(this.crossX)) { this.state = 'choose'; break; }
+          this.state = 'cross';
+          break;
+        }
+        const head = game.headAtX(this.crossX);
+        if (!head) { this.state = 'choose'; break; }
+        if (head.phase(game.time) === 'green' && head.remaining(game.time) >= CFG.TD.pedStartGreen) {
+          this.state = 'cross';
+        } else {
+          this.waiting = true;
+        }
+        break;
+      }
+
+      case 'cross': {
+        if (this.crossX == null) { this.state = 'choose'; break; }
+        this.onBridge = this.crossKind === 'bridge';
+        const crossMove = this.onBridge ? move * 0.65 : move;
+        if (this.stepToward(this.crossX, walkS, crossMove)) {
+          this.onBridge = false;
+          this.state = 'toTarget';
+        }
+        break;
+      }
+
+      case 'toTarget':
+        if (this.stepToward(tx, walkS, move)) {
+          this.riding = false;
+          this.state = 'toDoor';
+        }
+        break;
+
+      case 'toDoor':
+        if (this.stepToward(tx, ty, move)) this.done = true;
+        break;
     }
   }
+}
 
-  pos() {
-    const legs = this.route.legs;
-    const idx = Math.min(this.legIdx, legs.length - 1);
-    if (this.legIdx >= legs.length) {
-      const p = legs[idx].pts[legs[idx].pts.length - 1];
-      return { x: p[0], y: p[1] };
+/* 十字路口行人：按路段行进，过街前等对应行人灯 */
+class CrossPed {
+  constructor(profile, origin, segments, maxPatience) {
+    this.x = origin.x;
+    this.y = origin.y;
+    this.segs = segments;
+    this.idx = 0;
+    this.state = 'walk';       // walk | wait | cross
+    this.crossing = false;
+    this.crossHead = null;
+    this.waiting = false;
+    this.done = false;
+    this.hue = Math.floor(Math.random() * 4);
+    this.aid = 0;
+    this.base = profile.base;
+    this.speedFactor = sampleSpeedFactor(profile.sd);
+    this.speed = this.base * this.speedFactor;
+    this.maxPatience = maxPatience || CFG.TD.patience.ped;
+    this.patience = this.maxPatience;
+    this.wait = 0;
+  }
+
+  pos() { return { x: this.x, y: this.y }; }
+
+  stepToward(tx, ty, dist) {
+    const dx = tx - this.x, dy = ty - this.y;
+    const d = Math.hypot(dx, dy);
+    if (d <= dist) {
+      this.x = tx;
+      this.y = ty;
+      return true;
     }
-    return legPointAt(legs[idx], this.d);
+    this.x += dx / d * dist;
+    this.y += dy / d * dist;
+    return false;
+  }
+
+  update(dt, game) {
+    if (this.done) return;
+
+    if (this.waiting) this.wait += dt;
+    this.patience -= dt * (this.waiting ? CFG.TD.waitDrain : CFG.TD.moveDrain);
+    this.waiting = false;
+
+    const seg = this.segs[this.idx];
+    if (!seg) {
+      this.done = true;
+      return;
+    }
+
+    if (seg.type === 'cross' && !this.crossing) {
+      const h = game.headForMove(seg.head);
+      if (h && h.phase(game.time) === 'green' &&
+          h.remaining(game.time) >= CFG.TD.pedStartGreen) {
+        this.crossing = true;
+        this.crossHead = seg.head;
+        this.state = 'cross';
+      } else {
+        this.waiting = true;
+        this.state = 'wait';
+        return;
+      }
+    }
+
+    if (seg.type === 'walk') {
+      this.state = 'walk';
+      this.crossHead = null;
+    }
+
+    if (this.stepToward(seg.x, seg.y, this.speed * dt)) {
+      this.idx++;
+      this.crossing = false;
+      this.crossHead = null;
+      this.state = 'walk';
+      if (this.idx >= this.segs.length) this.done = true;
+    }
   }
 }

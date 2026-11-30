@@ -48,6 +48,10 @@ button{font-family:inherit;color:inherit;cursor:pointer}
 .brand-text p{margin:2px 0 0;font-size:9.5px;letter-spacing:.16em;color:var(--muted)}
 
 .levelbar{flex:1;display:flex;align-items:center;gap:14px;min-width:0}
+.level-tabs{display:flex;gap:3px;background:#141e26;border:1px solid var(--line);border-radius:8px;padding:2px;flex:0 0 auto}
+.level-tabs button{width:26px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:#7f94a2;font-size:12px;font-weight:600;transition:.15s}
+.level-tabs button:hover{color:#dfeaf2}
+.level-tabs button.on{background:#233541;color:#eaf3f8;box-shadow:inset 0 0 0 1px #35505f}
 .level-name{font-size:13px;color:#c8d6e0;white-space:nowrap;font-weight:550}
 .progress{flex:1;max-width:420px;height:5px;border-radius:3px;background:#1c2831;overflow:hidden}
 #timeFill{height:100%;width:0%;border-radius:3px;background:linear-gradient(90deg,#3fbf8d,#7ee2b4);transition:width .12s linear}
@@ -144,8 +148,12 @@ main{flex:1;display:flex;min-height:0}
 .hp-sub{display:flex;justify-content:space-between;font-size:10.5px;color:#8ba0af;margin:4px 0 9px}
 #hpBar{display:block;width:100%;height:18px;border-radius:5px;background:#101820;border:1px solid #243440}
 .hp-row{display:flex;align-items:center;gap:8px;margin:8px 0 0;font-size:11.5px;color:#b9ccd8}
-.hp-row span{flex:1}
-.hp-row b{min-width:42px;text-align:center;font-size:13.5px;color:#eaf3f8;font-variant-numeric:tabular-nums}
+.hp-row span{flex:1;min-width:54px;white-space:nowrap}
+.hp-row b{min-width:42px;white-space:nowrap;text-align:center;font-size:13.5px;color:#eaf3f8;font-variant-numeric:tabular-nums}
+.hp-num{display:inline-flex;align-items:center;justify-content:center;gap:2px}
+.hp-num input{width:40px;height:22px;padding:0;border:1px solid #2e424f;border-radius:5px;background:#16212a;color:#eaf3f8;font:600 12.5px "Segoe UI","Microsoft YaHei",sans-serif;text-align:center;font-variant-numeric:tabular-nums;-moz-appearance:textfield}
+.hp-num input::-webkit-outer-spin-button,.hp-num input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.hp-num input:focus{outline:none;border-color:#f2c14e}
 .hp-step{width:24px;height:24px;border-radius:6px;border:1px solid #2e424f;background:#1d2a34;color:#cfe0ea;font-size:14px;line-height:1;padding:0}
 .hp-step:hover{background:#273a47}
 .hp-note{font-size:9.5px;color:#6f8492;line-height:1.5;margin-top:9px}
@@ -314,6 +322,7 @@ main{flex:1;display:flex;min-height:0}
 .grade-big.a{background:#46d39a;box-shadow:0 14px 40px rgba(70,211,154,.22)}
 .grade-big.b{background:#6fb3e8;box-shadow:0 14px 40px rgba(111,179,232,.22)}
 .grade-big.c{background:#f0857e;box-shadow:0 14px 40px rgba(240,133,126,.2)}
+.grade-big.f{background:#f0686b;box-shadow:0 14px 40px rgba(240,104,107,.26);color:#1a0b0b}
 .result-score{font-size:44px;font-weight:300;line-height:1;font-variant-numeric:tabular-nums}
 .result-score span{font-size:13px;color:var(--muted);margin-left:4px}
 .result-meta{font-size:12px;color:var(--muted);margin-top:6px}
@@ -336,3 +345,54 @@ main{flex:1;display:flex;min-height:0}
 .score-note{font-size:11px;color:#7d93a1;line-height:1.65;margin:-8px 0 16px}
 .bp-quick{grid-column:1 / -1;margin-top:2px;padding:8px 4px !important;border-radius:7px;border:1px solid #3d6a5a !important;background:#173229 !important;color:#9fe6c6 !important;font-size:11px}
 .bp-quick:hover{background:#1d4033 !important}
+
+/* ---------- 塔防 HUD / 资金 / 建造清单 ---------- */
+.hud{position:absolute;left:18px;top:20px;z-index:6;display:flex;gap:8px}
+.hud-chip{
+  background:rgba(14,23,30,.92);border:1px solid #2e4553;border-radius:10px;
+  padding:7px 12px 8px;color:#cfe3ef;font-size:10.5px;display:flex;align-items:center;gap:8px;
+  backdrop-filter:blur(6px);box-shadow:0 8px 24px rgba(0,0,0,.25);
+}
+.hud-chip>b{font-size:16px;color:#f5ecd0;font-variant-numeric:tabular-nums;line-height:1}
+.hud-chip.rep{position:relative;padding-bottom:11px}
+.hud-bar{position:absolute;left:8px;right:8px;bottom:5px;height:3px;border-radius:2px;background:#22303a;overflow:hidden}
+.hud-bar em{display:block;height:100%;width:100%;background:#3ddc97;transition:width .2s}
+.hud-bar em.warn{background:#f2c14e}
+.hud-bar em.danger{background:#f0686b}
+
+.rep-line{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:10.5px;color:#8ba0af}
+.rep-line b{color:#e6f2fa;font-variant-numeric:tabular-nums;min-width:26px;text-align:right}
+.rep-bar{flex:1;height:6px;border-radius:3px;background:#1c2932;overflow:hidden}
+.rep-bar i{display:block;height:100%;width:100%;background:linear-gradient(90deg,#2fb98a,#57dfa6);transition:width .2s}
+.rep-bar i.warn{background:linear-gradient(90deg,#d9a033,#f2c14e)}
+.rep-bar i.danger{background:linear-gradient(90deg,#c04a4a,#f0686b)}
+
+.build-list{display:flex;flex-direction:column;gap:5px;margin-top:9px}
+.build-item{display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:9px;background:#141f27;border:1px solid #22313c}
+.build-item.ready{border-color:#2f5c4a;background:#14251f}
+.build-item.insufficient{opacity:.68}
+.build-item.locked{opacity:.42}
+.bi-icon{width:22px;height:22px;border-radius:6px;flex:0 0 auto;background:#2a3a45}
+.bi-icon.light{background:#2f6b52;box-shadow:inset 0 0 0 3px #1b3a2d}
+.bi-icon.bridge{background:#4a5a66}
+.bi-icon.store{background:#8a5a2f}
+.bi-icon.mall{background:#4f76b8}
+.bi-icon.bike{background:#2f8f86}
+.bi-icon.under{background:#3a4a56}
+.bi-icon.bus{background:#3b5a6e}
+.bi-icon.metro{background:#4a4266}
+.bi-icon.taxi{background:#6a5a2f}
+.bi-main{flex:1;min-width:0}
+.bi-main b{display:block;font-size:11.5px;color:#dcebf4;font-weight:600}
+.bi-main small{display:block;font-size:9.5px;color:#6f8492;margin-top:1px}
+.bi-cost{font-size:11.5px;color:#f2c14e;font-variant-numeric:tabular-nums}
+.build-item.locked .bi-cost{color:#5d707d}
+#bpGrid small{display:block;font-size:9.5px;color:#8fd6b2;margin-top:3px;font-weight:400}
+
+
+/* ---------- 速度滑条 ---------- */
+.speed-ctl{display:flex;align-items:center;gap:9px;background:#141e26;border:1px solid var(--line);border-radius:8px;padding:2px 10px;height:32px}
+#speedRange{width:110px;height:4px;-webkit-appearance:none;appearance:none;background:#2a3b48;border-radius:2px;outline:none}
+#speedRange::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:14px;height:14px;border-radius:50%;background:#57dfa6;border:2px solid #0e161c;box-shadow:0 0 8px rgba(87,223,166,.5);cursor:pointer}
+#speedRange::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:#57dfa6;border:2px solid #0e161c;cursor:pointer}
+#speedVal{font-size:11.5px;color:#cfe3ef;font-variant-numeric:tabular-nums;min-width:24px;text-align:right}

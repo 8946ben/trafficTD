@@ -1,10 +1,11 @@
 'use strict';
 
 /* ============================================================
-   游戏主程序
-   - 信号灯头由玩家在路口建造，每个灯头独立配时（60s 周期）
-   - 配时面板是地图内浮窗，不再放在右侧栏
-   - 无灯方向自由通行；冲突会扣分
+   塔防式交通游戏主程序
+   - 居民（车辆 / 行人）带耐心出发
+   - 移动耗耐心，等待 3 倍；到达时剩余耐心 → 建造资金
+   - 耐心为负持续扣满意度；满意度归零 → 关卡失败
+   - 用资金在过街口建造红绿灯（第一关唯一可建物）
    ============================================================ */
 
 const canvas = document.getElementById('game');
@@ -21,15 +22,27 @@ const els = {
   timeFill: $('timeFill'),
   timeLeft: $('timeLeft'),
   btnPause: $('btnPause'),
-  speedGroup: $('speedGroup'),
+  speedRange: $('speedRange'),
+  speedVal: $('speedVal'),
   btnRestart: $('btnRestart'),
-  gradeTag: $('gradeTag'),
-  scoreValue: $('scoreValue'),
-  avgWait: $('avgWait'),
-  carWait: $('carWait'), carDone: $('carDone'),
-  bikeWait: $('bikeWait'), bikeDone: $('bikeDone'),
-  pedWait: $('pedWait'), pedDone: $('pedDone'),
-  conflictVal: $('conflictVal'),
+
+  fundsValue: $('fundsValue'),
+  repValue: $('repValue'),
+  repFill: $('repFill'),
+  repTag: $('repTag'),
+  arrivedVal: $('arrivedVal'),
+  lostVal: $('lostVal'),
+  hudFunds: $('hudFunds'),
+  hudRep: $('hudRep'),
+  hudRepFill: $('hudRepFill'),
+  buildList: $('buildList'),
+  buildNote: $('buildNote'),
+  levelTabs: $('levelTabs'),
+
+  carNow: $('carNow'), carArr: $('carArr'),
+  bikeNow: $('bikeNow'), bikeArr: $('bikeArr'),
+  pedNow: $('pedNow'), pedArr: $('pedArr'), negVal: $('negVal'),
+
   speedTabs: $('speedTabs'), speedChart: $('speedChart'),
   speedMeanTxt: $('speedMeanTxt'), speedUnit: $('speedUnit'), speedSdTxt: $('speedSdTxt'),
   speedActiveTxt: $('speedActiveTxt'), speedMeanVal: $('speedMeanVal'),
@@ -39,12 +52,13 @@ const els = {
   toast: $('toast'),
   modal: $('modal'),
   modalCard: $('modalCard'),
-  buildBtn: $('buildBtn'),
-  startCta: $('startCta'),
+
   buildPop: $('buildPop'),
   bpTitle: $('bpTitle'),
   bpGrid: $('bpGrid'),
+  bpNote: $('bpNote'),
   bpClose: $('bpClose'),
+
   headPanel: $('headPanel'),
   hpTitle: $('hpTitle'),
   hpPhase: $('hpPhase'),
@@ -57,157 +71,406 @@ const els = {
   hpClose: $('hpClose')
 };
 
-const MOVE_ORDER = ['ns', 'ew', 'turn', 'pedns', 'pedew', 'crossing'];
-const MOVE_NAME = {
-  ns: '南北直行', ew: '东西直行', turn: '转向（左/右）',
-  pedns: '行人 · 南北向', pedew: '行人 · 东西向', crossing: '行人过街'
-};
-
 const game = {
   time: 0,
-  state: 'menu',          // menu | build | playing | paused | ended
+  state: 'menu',          // menu | playing | paused | ended
   levelIndex: 0,
   speed: 1,
   signals: [],
+  bridges: [],
+  stores: [],
+  malls: [],
+  bikeStations: [],
   selectedHead: null,
   hoverHead: null,
-  buildMode: false,
   buildSite: null,
+
   vehicles: [],
   peds: [],
-  stats: { car: { done: 0, wait: 0 }, bike: { done: 0, wait: 0 }, ped: { done: 0, wait: 0 } },
-  spawn: { car: 1.2, bike: 1.6, ped: 2.0 },
-  conflicts: 0,
-  conflictSeen: new Map(),
-  conflictAcc: 0,
+  spawn: { car: 0.8, bike: 2.2, ped: 1.6 },
   agentSeq: 0,
   headSeq: 0,
+
+  funds: 0,
+  reputation: 0,
+  arrived: { car: 0, bike: 0, ped: 0 },
+  lost: { car: 0, bike: 0, ped: 0 },
+  texts: [],
+
   staticMap: null,
-  score: 0,
-  weightedWait: 0,
-  cache: null,
-  scoreAcc: 0,
   uiAcc: 0,
   speedTab: 'car',
   speedProfile: null,
 
   get level() { return LEVELS[this.levelIndex]; },
 
-  /* ---------------- 信号灯头 ---------------- */
-  headsAt(ix, iy) {
-    return this.signals
-      .filter(h => h.loc.type === 'i' && h.loc.ix === ix && h.loc.iy === iy)
-      .sort((a, b) => MOVE_ORDER.indexOf(a.move) - MOVE_ORDER.indexOf(b.move));
-  },
-
-  headsAtCrossing(i) {
-    return this.signals.filter(h => h.loc.type === 'c' && h.loc.i === i);
-  },
-
-  headAt(ix, iy, move) {
-    return this.signals.find(h => h.loc.type === 'i' && h.loc.ix === ix && h.loc.iy === iy && h.move === move) || null;
-  },
-
-  headForStop(stop) {
-    if (stop.headType === 'crossing') return this.headsAtCrossing(stop.ci)[0] || null;
-    let h = this.headAt(stop.ix, stop.iy, stop.headType);
-    if (!h && stop.headType === 'turn') h = this.headAt(stop.ix, stop.iy, stop.axisHead);
-    return h;
-  },
-
-  headForPed(loc) {
-    if (!loc) return null;
-    if (loc.type === 'c') return this.headsAtCrossing(loc.i)[0] || null;
-    return this.headAt(loc.ix, loc.iy, loc.pedAxis === 'ew' ? 'pedew' : 'pedns');
-  },
-
+  /* ---------------- 信号 ---------------- */
   layoutHeads() {
-    for (const site of Network.buildSites) {
-      if (site.kind === 'i') {
-        const heads = this.headsAt(site.ix, site.iy);
-        const total = heads.length * 28;
-        heads.forEach((h, idx) => {
-          h.badgeX = site.x - total / 2 + idx * 28 + 2;
-          h.badgeY = site.y - CFG.HALF - 54;
-          h.hitX = h.badgeX + 12;
-          h.hitY = h.badgeY + 17;
-          h.hitR = 15;
-        });
+    for (const h of this.signals) {
+      if (h.kind === 'crossing') {
+        h.badgeX = h.x + 12;
+        h.badgeY = Network.roadY - CFG.HALF - 56;
+      } else if (h.kind === 'intersection' && Network.cross) {
+        const x = Network.cross.x, y = Network.cross.y, C = CFG.HALF;
+        const pos = {
+          ew:    [x - 82, y - C - 58],
+          ns:    [x + 58, y - C - 58],
+          turn:  [x,      y - C - 100],
+          pedew: [x - C - 80, y + 18],
+          pedns: [x + C + 32, y + 18]
+        }[h.move];
+        if (!pos) continue;
+        h.badgeX = pos[0];
+        h.badgeY = pos[1];
       } else {
-        const h = this.headsAtCrossing(site.i)[0];
-        if (h) {
-          h.badgeX = site.x + 12;
-          h.badgeY = site.y - CFG.HALF - 56;
-          h.hitX = h.badgeX + 12;
-          h.hitY = h.badgeY + 17;
-          h.hitR = 16;
-        }
+        continue;
       }
+      h.hitX = h.badgeX + 12;
+      h.hitY = h.badgeY + 17;
+      h.hitR = 16;
     }
   },
 
-  buildHead(site, move) {
-    const d = this.defaultTiming(site, move);
-    const loc = site.kind === 'i'
-      ? { type: 'i', ix: site.ix, iy: site.iy }
-      : { type: 'c', i: site.i };
+  headForMove(move) {
+    return this.signals.find(h => h.move === move) || null;
+  },
+
+  crossConflicts() {
+    if (!Network.cross) return 0;
+    const on = m => {
+      const h = this.headForMove(m);
+      return !!h && h.phase(this.time) === 'green';
+    };
+    const pairs = [
+      ['ew', 'ns'], ['ew', 'pedns'], ['ns', 'pedew'],
+      ['turn', 'ew'], ['turn', 'ns'], ['turn', 'pedew'], ['turn', 'pedns']
+    ];
+    let n = 0;
+    for (const [a, b] of pairs) if (on(a) && on(b)) n++;
+    return n;
+  },
+
+  pedInCrossBox(headType) {
+    const cx = Network.cross.x, cy = Network.cross.y;
+    for (const p of this.peds) {
+      if (p.state !== 'cross' || !p.crossHead) continue;
+      if (p.x < cx - CFG.HALF || p.x > cx + CFG.HALF) continue;
+      if (p.y < cy - CFG.HALF || p.y > cy + CFG.HALF) continue;
+      if (headType === 'ew' && p.crossHead === 'pedns') return true;
+      if (headType === 'ns' && p.crossHead === 'pedew') return true;
+      if (headType === 'turn') return true;
+    }
+    return false;
+  },
+
+  nearestCrossing(fromX) {
+    let best = null;
+    for (const h of this.signals) {
+      if (h.kind !== 'crossing') continue;
+      const d = Math.abs(h.x - fromX);
+      if (!best || d < best.d) best = { x: h.x, d, id: h.id, head: h };
+    }
+    return best;
+  },
+
+  headAtX(x) {
+    return this.signals.find(h => h.kind === 'crossing' && Math.abs(h.x - x) < 0.6) || null;
+  },
+
+  nearestBridge(fromX) {
+    let best = null;
+    for (const b of this.bridges) {
+      const d = Math.abs(b.x - fromX);
+      if (!best || d < best.d) best = { x: b.x, d, id: b.id, bridge: b };
+    }
+    return best;
+  },
+
+  bridgeAtX(x) {
+    return this.bridges.find(b => Math.abs(b.x - x) < 0.6) || null;
+  },
+
+  bestCrossing(ox, dx) {
+    let best = null;
+    for (const h of this.signals) {
+      if (h.kind !== 'crossing') continue;
+      const walk = Math.abs(ox - h.x) + Math.abs(dx - h.x);
+      const go = h.phase(this.time) === 'green' && h.remaining(this.time) >= CFG.TD.pedStartGreen;
+      const score = walk + (go ? 0 : 70);
+      if (!best || score < best.score) best = { kind: 'light', x: h.x, score };
+    }
+    for (const b of this.bridges) {
+      const walk = Math.abs(ox - b.x) + Math.abs(dx - b.x);
+      const score = walk + 35;
+      if (!best || score < best.score) best = { kind: 'bridge', x: b.x, score };
+    }
+    return best;
+  },
+
+  buildCrossing(x) {
+    const cost = CFG.BUILD.crossing.cost;
+    const cx = Math.max(Network.crossMinX, Math.min(Network.crossMaxX, x));
+    const near = this.nearestCrossing(cx);
+    if (near && near.d < 34) {
+      showToast('这里已经有人行横道了', 2200);
+      this.selectedHead = near.id;
+      return near.head;
+    }
+    const nearB = this.nearestBridge(cx);
+    if (nearB && nearB.d < 34) {
+      showToast('这里已经有天桥了', 2200);
+      return null;
+    }
+    if (this.funds < cost) {
+      showToast(`资金不足：需要 ${cost} 资金`, 2600);
+      return null;
+    }
+    this.funds -= cost;
+
+    const d = CFG.HEAD_DEFAULT.crossing;
     const head = new SignalHead({
       id: 'h' + (++this.headSeq),
-      kind: move === 'crossing' ? 'crossing' : move.startsWith('ped') ? 'ped' : 'vehicle',
-      move, loc,
-      anchorX: site.x, anchorY: site.y,
-      green: d.green,
-      start: d.start,
-      label: ({ ns: '纵', ew: '横', turn: '转', pedns: '人纵', pedew: '人横', crossing: '人' })[move]
+      kind: 'crossing',
+      move: 'crossing',
+      loc: { type: 'c', x: cx },
+      x: cx,
+      anchorX: cx, anchorY: Network.roadY,
+      green: this.level.lightGreen !== undefined ? this.level.lightGreen : d.green,
+      start: 0,
+      label: '人'
     });
+    head.start = Math.round(this.time) % head.cycle;
     this.signals.push(head);
     this.layoutHeads();
+    showToast(`建成人行横道 · −${cost} 资金`, 2200);
     return head;
   },
 
-  /* 新建灯头的默认配时：同一路口内相位固定，整列按 ix 错开形成东西向绿波 */
-  defaultTiming(site, move) {
-    const d = CFG.HEAD_DEFAULT[move];
-    if (site.kind !== 'i') return { green: d.green, start: d.start };
-    const off = (site.ix * 9) % 60;
-    if (move === 'ns' || move === 'pedns') return { green: d.green, start: off };
-    if (move === 'ew' || move === 'pedew') return { green: d.green, start: (off + 26) % 60 };
-    if (move === 'turn') return { green: d.green, start: (off + 49) % 60 };
-    return { green: d.green, start: d.start };
+  buildBridge(x) {
+    const cost = CFG.BUILD.bridge.cost;
+    const cap = this.level.bridgeCap;
+    if (cap !== undefined && this.bridges.length >= cap) {
+      showToast(`本关最多建造 ${cap} 座天桥`, 2400);
+      return null;
+    }
+    const cx = Math.max(Network.crossMinX, Math.min(Network.crossMaxX, x));
+    const near = this.nearestBridge(cx);
+    if (near && near.d < 34) {
+      showToast('这里已经有天桥了', 2200);
+      return null;
+    }
+    const nearX = this.nearestCrossing(cx);
+    if (nearX && nearX.d < 34) {
+      showToast('这里已经有过街设施了', 2200);
+      return null;
+    }
+    if (this.funds < cost) {
+      showToast(`资金不足：需要 ${cost} 资金`, 2600);
+      return null;
+    }
+    this.funds -= cost;
+    const b = { id: 'b' + (++this.headSeq), x: cx };
+    this.bridges.push(b);
+    showToast(`建成过街天桥 · −${cost} 资金`, 2200);
+    return b;
+  },
+
+  removeBridge(id) {
+    const idx = this.bridges.findIndex(b => b.id === id);
+    if (idx < 0) return;
+    this.bridges.splice(idx, 1);
+    this.funds += CFG.BUILD.bridge.refund;
+    showToast(`拆除天桥返还 ${CFG.BUILD.bridge.refund} 资金`, 2200);
+  },
+
+  storeRect(s) {
+    const w = s.w || CFG.STORE.w, h = s.h || CFG.STORE.h;
+    const y = s.side === 'north'
+      ? Network.roadY - CFG.HALF - h
+      : Network.roadY + CFG.HALF;
+    return { x: s.x - w / 2, y, w, h };
+  },
+
+  hasShop(s) {
+    return this.stores.includes(s) || this.malls.includes(s);
+  },
+
+  buildStore(x, side) {
+    const cost = CFG.BUILD.store.cost;
+    const cx = Math.max(Network.crossMinX, Math.min(Network.crossMaxX, x));
+    const sd = side === 'south' ? 'south' : 'north';
+    if (this.stores.some(s => s.side === sd && Math.abs(s.x - cx) < 36)) {
+      showToast('这里已经有便利店了', 2200);
+      return null;
+    }
+    if (this.malls.some(m => m.side === sd && Math.abs(m.x - cx) < 46)) {
+      showToast('离商场太近，换个位置', 2200);
+      return null;
+    }
+    if (this.bridges.some(b => Math.abs(b.x - cx) < 30)) {
+      showToast('离天桥太近，换个位置', 2200);
+      return null;
+    }
+    if (this.funds < cost) {
+      showToast(`资金不足：需要 ${cost} 资金`, 2600);
+      return null;
+    }
+    this.funds -= cost;
+    const data = CFG.STORE.levels[0];
+    const s = {
+      id: 's' + (++this.headSeq),
+      kind: 'store',
+      x: cx,
+      side: sd,
+      w: CFG.STORE.w,
+      h: CFG.STORE.h,
+      level: 1,
+      dwell: data.dwell,
+      pay: data.pay,
+      chance: CFG.STORE.enterChance
+    };
+    this.stores.push(s);
+    showToast(`建成便利店 · −${cost} 资金`, 2200);
+    return s;
+  },
+
+  removeStore(id) {
+    const idx = this.stores.findIndex(s => s.id === id);
+    if (idx < 0) return;
+    this.stores.splice(idx, 1);
+    this.funds += CFG.BUILD.store.refund;
+    showToast(`拆除便利店返还 ${CFG.BUILD.store.refund} 资金`, 2200);
+  },
+
+  buildMall(x, side) {
+    const cost = CFG.BUILD.mall.cost;
+    const cx = Math.max(Network.crossMinX, Math.min(Network.crossMaxX, x));
+    const sd = side === 'south' ? 'south' : 'north';
+    if (this.malls.some(m => m.side === sd && Math.abs(m.x - cx) < 54)) {
+      showToast('这里已经有商场了', 2200);
+      return null;
+    }
+    if (this.stores.some(s => s.side === sd && Math.abs(s.x - cx) < 46)) {
+      showToast('离便利店太近，换个位置', 2200);
+      return null;
+    }
+    if (this.bridges.some(b => Math.abs(b.x - cx) < 30)) {
+      showToast('离天桥太近，换个位置', 2200);
+      return null;
+    }
+    if (this.funds < cost) {
+      showToast(`资金不足：需要 ${cost} 资金`, 2600);
+      return null;
+    }
+    this.funds -= cost;
+    const data = CFG.MALL.levels[0];
+    const m = {
+      id: 'm' + (++this.headSeq),
+      kind: 'mall',
+      x: cx,
+      side: sd,
+      w: CFG.MALL.w,
+      h: CFG.MALL.h,
+      level: 1,
+      dwell: data.dwell,
+      pay: data.pay,
+      chance: CFG.MALL.pedChance,
+      vehicleChance: CFG.MALL.vehicleChance
+    };
+    this.malls.push(m);
+    showToast(`建成商场 · −${cost} 资金`, 2200);
+    return m;
+  },
+
+  removeMall(id) {
+    const idx = this.malls.findIndex(m => m.id === id);
+    if (idx < 0) return;
+    this.malls.splice(idx, 1);
+    this.funds += CFG.BUILD.mall.refund;
+    showToast(`拆除商场返还 ${CFG.BUILD.mall.refund} 资金`, 2200);
+  },
+
+  bikeRect(k) {
+    const w = CFG.BIKE.w, h = CFG.BIKE.h;
+    const y = k.side === 'north'
+      ? Network.roadY - CFG.HALF - h
+      : Network.roadY + CFG.HALF;
+    return { x: k.x - w / 2, y, w, h };
+  },
+
+  buildBike(x, side) {
+    const cost = CFG.BUILD.bikeshare.cost;
+    const cx = Math.max(Network.crossMinX, Math.min(Network.crossMaxX, x));
+    const sd = side === 'south' ? 'south' : 'north';
+    if (this.bikeStations.some(k => k.side === sd && Math.abs(k.x - cx) < 36)) {
+      showToast('这里已经有投放点了', 2200);
+      return null;
+    }
+    if (this.bridges.some(b => Math.abs(b.x - cx) < 24)) {
+      showToast('离天桥太近，换个位置', 2200);
+      return null;
+    }
+    if (this.funds < cost) {
+      showToast(`资金不足：需要 ${cost} 资金`, 2600);
+      return null;
+    }
+    this.funds -= cost;
+    const k = {
+      id: 'k' + (++this.headSeq),
+      x: cx,
+      side: sd,
+      speed: CFG.BIKE.speed
+    };
+    this.bikeStations.push(k);
+    showToast(`建成共享单车投放点 · −${cost} 资金`, 2200);
+    return k;
+  },
+
+  removeBike(id) {
+    const idx = this.bikeStations.findIndex(k => k.id === id);
+    if (idx < 0) return;
+    this.bikeStations.splice(idx, 1);
+    this.funds += CFG.BUILD.bikeshare.refund;
+    showToast(`拆除投放点返还 ${CFG.BUILD.bikeshare.refund} 资金`, 2200);
   },
 
   removeHead(id) {
     const idx = this.signals.findIndex(h => h.id === id);
     if (idx < 0) return;
     this.signals.splice(idx, 1);
+    this.funds += CFG.BUILD.crossing.refund;
     if (this.selectedHead === id) this.selectedHead = null;
     this.layoutHeads();
+    showToast(`拆除返还 ${CFG.BUILD.crossing.refund} 资金`, 2200);
   },
+
+  headForStop() { return null; },
 
   /* ---------------- 关卡 ---------------- */
   reset(i, state) {
     const lv = LEVELS[i];
     this.levelIndex = i;
     this.time = 0;
-    this.state = state || 'build';
+    this.state = state || 'playing';
     this.vehicles = [];
     this.peds = [];
-    this.stats = { car: { done: 0, wait: 0 }, bike: { done: 0, wait: 0 }, ped: { done: 0, wait: 0 } };
-    this.spawn = { car: 1.0, bike: 1.4, ped: 1.8 };
-    this.conflicts = 0;
-    this.conflictSeen = new Map();
-    this.conflictAcc = 0;
-    this.agentSeq = 0;
-    this.headSeq = 0;
     this.signals = [];
+    this.bridges = [];
+    this.stores = [];
+    this.malls = [];
+    this.bikeStations = [];
+    this.conflicts = 0;
     this.selectedHead = null;
     this.hoverHead = null;
-    this.buildMode = false;
     this.buildSite = null;
-    this.score = 0;
-    this.weightedWait = 0;
-    this.cache = null;
-    this.scoreAcc = 0;
+    this.spawn = { car: 0.8, bike: 2.2, ped: 1.6 };
+    this.agentSeq = 0;
+    this.headSeq = 0;
+    this.funds = lv.startFunds !== undefined ? lv.startFunds : CFG.TD.startFunds;
+    this.reputation = CFG.TD.reputation;
+    this.arrived = { car: 0, bike: 0, ped: 0 };
+    this.lost = { car: 0, bike: 0, ped: 0 };
+    this.texts = [];
     this.speedProfile = {
       car: { base: CFG.SPEED.car.max, sd: CFG.SPEED_DIST.car.sd },
       bike: { base: CFG.SPEED.bike.max, sd: CFG.SPEED_DIST.bike.sd },
@@ -215,30 +478,37 @@ const game = {
     };
 
     Network.init(lv);
+    if (lv.layout === 'cross' && lv.heads) {
+      const defs = [
+        ['ew', '东西'], ['ns', '南北'], ['turn', '转向'],
+        ['pedew', '人东'], ['pedns', '人南']
+      ];
+      for (const [move, label] of defs) {
+        const d = lv.heads[move];
+        this.signals.push(new SignalHead({
+          id: 'h' + (++this.headSeq),
+          kind: 'intersection',
+          move,
+          loc: { type: 'i', ix: 0, iy: 0 },
+          x: Network.cross.x,
+          y: Network.cross.y,
+          anchorX: Network.cross.x,
+          anchorY: Network.cross.y,
+          green: d.green,
+          start: d.start,
+          label
+        }));
+      }
+    }
     this.staticMap = buildStaticMap();
     this.layoutHeads();
 
     els.levelName.textContent = `第 ${i + 1} 关 · ${lv.name}`;
-    els.buildBtn.classList.remove('on');
     els.buildPop.classList.add('hidden');
     els.headPanel.classList.add('hidden');
-    els.startCta.classList.toggle('hidden', this.state !== 'build');
-    els.btnPause.textContent = this.state === 'build' ? '开始' : '暂停';
-    updateUI(true);
-  },
-
-  startRun() {
-    if (this.state !== 'build') return;
-    this.state = 'playing';
-    els.startCta.classList.add('hidden');
-    this.buildMode = false;
-    els.buildBtn.classList.remove('on');
-    els.headPanel.classList.add('hidden');
-    this.selectedHead = null;
-    els.hint.textContent = '点击信号灯打开配时浮窗';
-    els.hint.classList.remove('hide');
-    clearTimeout(hintTimer);
-    hintTimer = setTimeout(hideHint, 7000);
+    els.btnPause.textContent = '暂停';
+    renderBuildList();
+    updateLevelTabs();
     updateUI(true);
   },
 
@@ -252,53 +522,44 @@ const game = {
 
   trySpawnVehicle(kind) {
     const lv = this.level;
-    if (this.countActive(kind) >= lv.pop[kind]) return false;
-    for (let attempt = 0; attempt < 6; attempt++) {
-      const route = Network.makeRoute(kind, lv);
-      const p0 = route.pts[0];
-      let clear = true;
-      for (const v of this.vehicles) {
-        const q = v.pos();
-        if (Math.hypot(q.x - p0[0], q.y - p0[1]) < 34) { clear = false; break; }
-      }
-      if (!clear) continue;
-      const v = new Vehicle(kind, route, this.speedProfile[kind]);
-      v.aid = ++this.agentSeq;
-      this.vehicles.push(v);
-      return true;
+    if (this.countActive(kind) >= lv.caps[kind]) return false;
+    const route = Network.makeRoute(kind, lv);
+    const p0 = route.pts[0];
+    for (const v of this.vehicles) {
+      const q = v.pos();
+      if (Math.hypot(q.x - p0[0], q.y - p0[1]) < 34) return false;
     }
-    return false;
+    const v = new Vehicle(kind, route, this.speedProfile[kind],
+      this.level.patience && this.level.patience[kind]);
+    v.aid = ++this.agentSeq;
+    this.vehicles.push(v);
+    return true;
   },
 
   trySpawnPed() {
     const lv = this.level;
-    if (this.peds.length >= lv.pop.ped) return false;
-    const routes = Network.pedRoutes;
-    const single = Network.layout === 'single';
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const route = routes[(Math.random() * routes.length) | 0];
-      const walkLegs = [];
-      for (let i = 0; i < route.legs.length; i++) {
-        const leg = route.legs[i];
-        if (leg.kind !== 'walk' || leg.len <= 30) continue;
-        if (single ? i === 0 : i > 0) walkLegs.push(i);
-      }
-      const startLeg = walkLegs.length ? walkLegs[(Math.random() * walkLegs.length) | 0] : 0;
-      const leg = route.legs[startLeg];
-      const startD = Math.random() * Math.min(Math.max(0, leg.len - 26), single ? 210 : 160);
-      const start = legPointAt(leg, startD);
-      let clear = true;
+    if (this.peds.length >= lv.caps.ped) return false;
+    if (lv.layout === 'cross') {
+      const origin = Network.offices[0];
       for (const p of this.peds) {
-        const q = p.pos();
-        if (Math.hypot(q.x - start.x, q.y - start.y) < 26) { clear = false; break; }
+        if (Math.hypot(p.x - origin.x, p.y - origin.y) < 26) return false;
       }
-      if (!clear) continue;
-      const p = new Ped(route, startLeg, startD, this.speedProfile.ped);
+      const hi = Math.floor(Math.random() * Network.homes.length);
+      const p = new CrossPed(this.speedProfile.ped, origin,
+        Network.crossPedSegments(lv, hi), lv.patience.ped);
       p.aid = ++this.agentSeq;
       this.peds.push(p);
       return true;
     }
-    return false;
+    const office = Network.offices[Math.floor(Math.random() * Network.offices.length)];
+    const home = Network.homes[office.home] || Network.homes[0];
+    for (const p of this.peds) {
+      if (Math.hypot(p.x - office.x, p.y - office.y) < 26) return false;
+    }
+    const p = new Ped(this.speedProfile.ped, office, home, this.level.patience && this.level.patience.ped);
+    p.aid = ++this.agentSeq;
+    this.peds.push(p);
+    return true;
   },
 
   leaderGap(v) {
@@ -306,7 +567,7 @@ const game = {
     const fx = Math.cos(p.angle), fy = Math.sin(p.angle);
     let best = Infinity;
     for (const o of this.vehicles) {
-      if (o === v) continue;
+      if (o === v || o.shopping) continue;
       const q = o.pos();
       const dx = q.x - p.x, dy = q.y - p.y;
       const along = dx * fx + dy * fy;
@@ -338,61 +599,22 @@ const game = {
     }
   },
 
-  /* ---------------- 仿真 ---------------- */
-  liveStats() {
-    const out = {};
-    for (const k of ['car', 'bike', 'ped']) {
-      const s = this.stats[k];
-      let sum = s.wait, count = s.done;
-      if (k === 'ped') {
-        for (const p of this.peds) { sum += p.wait; count++; }
-      } else {
-        for (const v of this.vehicles) if (v.kind === k) { sum += v.wait; count++; }
-      }
-      out[k] = { avg: count ? sum / count : 0, sum, count, done: s.done };
-    }
-    return out;
+  /* ---------------- 结算 ---------------- */
+  pushText(x, y, txt, color) {
+    this.texts.push({ x, y, txt, color, age: 0 });
   },
 
-  refreshScore() {
-    const st = this.liveStats();
-    this.cache = st;
-    const w = CFG.SCORE.wCar * st.car.avg
-            + CFG.SCORE.wBike * st.bike.avg
-            + CFG.SCORE.wPed * st.ped.avg;
-    this.weightedWait = w;
-    this.score = Math.max(0, Math.min(100, 100 - w * CFG.SCORE.k - this.conflicts * 5));
-  },
-
-  updateConflicts() {
-    const vehicles = this.vehicles;
-    const now = this.time;
-    for (let i = 0; i < vehicles.length; i++) {
-      const a = vehicles[i];
-      const pa = a.pos();
-      for (let j = i + 1; j < vehicles.length; j++) {
-        const b = vehicles[j];
-        const pb = b.pos();
-        if (Math.hypot(pa.x - pb.x, pa.y - pb.y) > 12) continue;
-        if (a.isTurning && b.isTurning) continue;
-        const diff = Math.abs(Math.atan2(Math.sin(pb.angle - pa.angle), Math.cos(pb.angle - pa.angle)));
-        if (diff < 0.7) continue;
-        const key = a.aid + ':' + b.aid;
-        if (now - (this.conflictSeen.get(key) || -99) < 2.5) continue;
-        this.conflictSeen.set(key, now);
-        this.conflicts++;
-      }
-    }
-    for (const p of this.peds) {
-      const pp = p.pos();
-      for (const v of vehicles) {
-        const q = v.pos();
-        if (Math.hypot(pp.x - q.x, pp.y - q.y) > 9) continue;
-        const key = 'p' + p.aid + ':' + v.aid;
-        if (now - (this.conflictSeen.get(key) || -99) < 2.5) continue;
-        this.conflictSeen.set(key, now);
-        this.conflicts++;
-      }
+  arrive(a, kind) {
+    const p = a.pos();
+    if (a.patience >= 0) {
+      const scale = this.level.incomeScale !== undefined ? this.level.incomeScale : 1;
+      const gain = Math.round(a.patience * scale);
+      this.funds += gain;
+      this.arrived[kind]++;
+      this.pushText(p.x, p.y, `+${gain}`, '#57dfa6');
+    } else {
+      this.lost[kind]++;
+      this.pushText(p.x, p.y, '耐心耗尽', '#ff8b7a');
     }
   },
 
@@ -400,11 +622,18 @@ const game = {
     if (this.state !== 'playing') return;
     this.time += dt;
 
+    if (this.level.layout === 'cross') {
+      this.conflicts = this.crossConflicts();
+      if (this.conflicts > 0) {
+        this.reputation -= this.conflicts * (this.level.conflictDrain || 2) * dt;
+      }
+    }
+
     for (const kind of ['car', 'bike', 'ped']) {
       this.spawn[kind] -= dt;
       if (this.spawn[kind] <= 0) {
         const ok = kind === 'ped' ? this.trySpawnPed() : this.trySpawnVehicle(kind);
-        this.spawn[kind] = ok ? this.level.gap[kind] * (0.65 + Math.random() * 0.75) : 0.25;
+        this.spawn[kind] = ok ? this.level.rates[kind] * (0.7 + Math.random() * 0.6) : 0.3;
       }
     }
 
@@ -414,44 +643,44 @@ const game = {
     for (let i = this.vehicles.length - 1; i >= 0; i--) {
       const v = this.vehicles[i];
       if (!v.done) continue;
-      this.stats[v.kind].done++;
-      this.stats[v.kind].wait += v.wait;
+      this.arrive(v, v.kind);
       this.vehicles.splice(i, 1);
     }
-
     for (let i = this.peds.length - 1; i >= 0; i--) {
       const p = this.peds[i];
       if (!p.done) continue;
-      this.stats.ped.done++;
-      this.stats.ped.wait += p.wait;
+      this.arrive(p, 'ped');
       this.peds.splice(i, 1);
     }
 
-    this.conflictAcc += dt;
-    if (this.conflictAcc >= 0.15) {
-      this.conflictAcc = 0;
-      this.updateConflicts();
-    }
+    let neg = 0;
+    for (const v of this.vehicles) if (v.patience < 0) neg++;
+    for (const p of this.peds) if (p.patience < 0) neg++;
+    if (neg > 0) this.reputation -= neg * CFG.TD.negRepDrain * dt;
 
-    this.scoreAcc += dt;
-    if (this.scoreAcc >= 0.2) {
-      this.scoreAcc = 0;
-      this.refreshScore();
-    }
+    for (const t of this.texts) t.age += dt;
+    this.texts = this.texts.filter(t => t.age < 1.4);
 
-    if (this.time >= this.level.duration) this.endLevel();
+    if (this.reputation <= 0) {
+      this.reputation = 0;
+      this.endLevel(false);
+      return;
+    }
+    if (this.time >= this.level.duration) {
+      this.time = this.level.duration;
+      this.endLevel(true);
+    }
   },
 
-  endLevel() {
-    this.time = this.level.duration;
+  endLevel(win) {
+    // 结算时把仍然卡在负耐心的居民计入流失
+    for (const v of this.vehicles) if (v.patience < 0) this.lost[v.kind]++;
+    for (const p of this.peds) if (p.patience < 0) this.lost.ped++;
     this.state = 'ended';
-    this.refreshScore();
     this.selectedHead = null;
-    this.buildMode = false;
     els.headPanel.classList.add('hidden');
     els.buildPop.classList.add('hidden');
-    els.buildBtn.classList.remove('on');
-    showResult();
+    showResult(win);
   }
 };
 
@@ -464,11 +693,40 @@ function fmtTime(sec) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-function gradeOf(score) {
-  if (score >= 80) return 'S';
-  if (score >= 70) return 'A';
-  if (score >= 55) return 'B';
+function gradeOf(rep) {
+  if (rep >= 80) return 'S';
+  if (rep >= 60) return 'A';
+  if (rep >= 30) return 'B';
   return 'C';
+}
+
+function renderBuildList() {
+  const lv = game.level;
+  if (!lv.buildables.length) {
+    els.buildList.innerHTML = '';
+    els.buildNote.textContent =
+      `第 ${game.levelIndex + 1} 关信号灯已预置：点击路口灯头分别调时；冲突流向同时绿会扣满意度。`;
+    return;
+  }
+  els.buildList.innerHTML = lv.buildables.map(k => {
+    const b = CFG.BUILD[k];
+    const desc = k === 'bridge' && lv.bridgeCap !== undefined
+      ? `${b.desc} · 本关上限 ${lv.bridgeCap} 座`
+      : b.desc;
+    return `<div class="build-item" data-cost="${b.cost}">
+      <span class="bi-icon ${b.icon}"></span>
+      <div class="bi-main"><b>${b.name}</b><small>${desc}</small></div>
+      <span class="bi-cost">${b.cost}</span>
+    </div>`;
+  }).join('');
+  els.buildNote.textContent =
+    `第 ${game.levelIndex + 1} 关开放：${lv.buildables.map(k => CFG.BUILD[k].name).join('、')}。`;
+}
+
+function updateLevelTabs() {
+  els.levelTabs.querySelectorAll('button').forEach(b => {
+    b.classList.toggle('on', +b.dataset.level === game.levelIndex);
+  });
 }
 
 function updateUI(force) {
@@ -477,45 +735,75 @@ function updateUI(force) {
   els.timeLeft.textContent = fmtTime(remain);
   els.timeFill.style.width = Math.min(100, (game.time / lv.duration) * 100) + '%';
 
-  const st = game.cache || game.liveStats();
-  els.carWait.textContent = st.car.avg.toFixed(1);
-  els.bikeWait.textContent = st.bike.avg.toFixed(1);
-  els.pedWait.textContent = st.ped.avg.toFixed(1);
-  els.carDone.textContent = `${st.car.done} 通过`;
-  els.bikeDone.textContent = `${st.bike.done} 通过`;
-  els.pedDone.textContent = `${st.ped.done} 通过`;
-  els.conflictVal.textContent = game.conflicts;
+  const funds = Math.floor(game.funds);
+  const rep = Math.max(0, Math.round(game.reputation));
+  els.fundsValue.textContent = funds;
+  els.hudFunds.textContent = funds;
+  els.repValue.textContent = rep;
+  els.hudRep.textContent = rep;
+  els.repFill.style.width = Math.max(0, Math.min(100, rep)) + '%';
+  els.hudRepFill.style.width = Math.max(0, Math.min(100, rep)) + '%';
+  els.repFill.className = rep > 60 ? '' : rep > 30 ? 'warn' : 'danger';
+  els.hudRepFill.className = rep > 60 ? '' : rep > 30 ? 'warn' : 'danger';
+  els.repTag.textContent = `满意度 ${rep}`;
 
-  const totalCount = st.car.count + st.bike.count + st.ped.count;
-  const showScore = game.state !== 'menu' && game.state !== 'build' && game.time >= 10 && totalCount > 0;
-  const sc = Math.round(game.score);
-  els.scoreValue.textContent = showScore ? sc : '--';
-  const grade = showScore ? gradeOf(sc) : null;
-  els.gradeTag.textContent = grade || '—';
-  els.gradeTag.className = 'grade' + (grade ? ' ' + grade.toLowerCase() : '');
-  els.avgWait.textContent = showScore ? game.weightedWait.toFixed(1) : '—';
+  const totalArr = game.arrived.car + game.arrived.bike + game.arrived.ped;
+  const totalLost = game.lost.car + game.lost.bike + game.lost.ped;
+  els.arrivedVal.textContent = totalArr;
+  els.lostVal.textContent = totalLost;
 
-  els.buildBtn.classList.toggle('hidden', game.state === 'menu' || game.state === 'ended');
-  els.buildBtn.classList.toggle('on', game.buildMode);
-  els.startCta.classList.toggle('hidden', game.state !== 'build');
-  els.btnPause.textContent = game.state === 'build' ? '开始' : game.state === 'paused' ? '继续' : '暂停';
+  els.carNow.textContent = game.countActive('car');
+  els.bikeNow.textContent = game.countActive('bike');
+  els.pedNow.textContent = game.peds.length;
+  els.carArr.textContent = game.arrived.car;
+  els.bikeArr.textContent = game.arrived.bike;
+  els.pedArr.textContent = game.arrived.ped;
+  let negNow = 0;
+  for (const v of game.vehicles) if (v.patience < 0) negNow++;
+  for (const p of game.peds) if (p.patience < 0) negNow++;
+  els.negVal.textContent = negNow;
+
+  for (const item of els.buildList.querySelectorAll('.build-item')) {
+    const afford = game.funds >= (+item.dataset.cost);
+    item.classList.toggle('ready', afford);
+    item.classList.toggle('insufficient', !afford);
+  }
+
+  refreshBuildPop();
+  els.btnPause.textContent = game.state === 'paused' ? '继续' : '暂停';
 
   renderSpeedUI();
   updateHeadPanel();
 
   if (force) {
     els.levelName.textContent = `第 ${game.levelIndex + 1} 关 · ${lv.name}`;
-    const tips = lv.layout === 'single'
-      ? [
-          '在过街口建造「行人过街」灯，车辆会在此期间停车。',
-          '没有灯的位置自由通行，但人车交叠会记冲突并扣分。',
-          '每个灯头独立计时：60 秒周期内安排绿灯窗口。'
-        ]
-      : [
-          '先在路口建造灯头：南北直行、东西直行、转向、行人。',
-          '每个灯头独立配时；冲突方向同时绿灯会产生冲突扣分。',
-          '没有灯头的方向自由通行，适合先观察车流再补灯。'
-        ];
+    const pedMax = (lv.patience && lv.patience.ped) || CFG.TD.patience.ped;
+    const startFunds = lv.startFunds !== undefined ? lv.startFunds : CFG.TD.startFunds;
+    const tight = lv.buildables.includes('bridge') && startFunds < 3 * CFG.BUILD.bridge.cost;
+    const scale = lv.incomeScale !== undefined ? lv.incomeScale : 1;
+    const tips = [
+      lv.layout === 'cross'
+        ? '左上写字楼的居民要去右上、左下、右下三个居民区；车辆从四个方向直行、右转或左转。'
+        : lv.offices.length > 1
+          ? `下班居民分布在上方 ${lv.offices.length} 栋写字楼，目的地是下方 ${lv.homes.length} 栋居民楼。`
+          : '行人从上方写字楼出发、前往下方居民楼；车辆从左侧驶向右侧。',
+      `移动消耗耐心，等待时按 3 倍消耗；本关行人耐心上限 ${pedMax}。` +
+        (scale < 1 ? ` 到达资金按 ${Math.round(scale * 100)}% 计入。` : ''),
+      lv.layout === 'cross'
+        ? '预置 5 个灯头：东西直行+东西行人一组、南北直行+南北行人一组、左右转单独相位；冲突同绿会扣满意度。'
+        : lv.buildables.includes('bikeshare')
+        ? `共享单车只服务同侧行人：北侧投放点加速去路口，南侧投放点加速回家；骑行时移动速度 ×${CFG.BIKE.speed}。`
+        : lv.buildables.includes('mall')
+        ? `商场两侧可建，车辆只进南侧；行人与车辆进店都会回满耐心并支付 ${CFG.MALL.levels[0].pay} 资金。`
+        : lv.buildables.includes('store')
+          ? `便利店只服务同侧人行道：行人进店回满耐心并支付 ${CFG.STORE.levels[0].pay} 资金` +
+            (lv.bridgeCap !== undefined ? `；本关最多建 ${lv.bridgeCap} 座天桥。` : '。')
+          : lv.buildables.includes('bridge')
+          ? (tight
+              ? `开局预算只够一座桥 + 两盏灯，且最多建 ${lv.bridgeCap} 座桥；纯桥会漏流，纯灯会堵车。`
+              : '本关过街点要能覆盖左、中、右三股通勤流；天桥不占车道，红绿灯会让车辆排队。')
+          : '点击街道任意位置建人行横道；没有灯，行人只能一直等。'
+    ];
     els.tipList.innerHTML = tips.map(t => `<li>${t}</li>`).join('');
   }
 }
@@ -546,7 +834,6 @@ function drawSpeedChart() {
   const n = 18, bw = plotW / n;
 
   g.strokeStyle = 'rgba(120,145,160,.22)';
-  g.lineWidth = 1;
   g.beginPath();
   g.moveTo(padL, baseY + 0.5);
   g.lineTo(W - padR, baseY + 0.5);
@@ -620,24 +907,24 @@ function renderSpeedUI() {
 }
 
 /* ---------------- 灯头浮窗 ---------------- */
-function headTitle(h) {
-  const site = h.loc.type === 'i'
-    ? `${COL_NAMES[h.loc.ix]}${h.loc.iy + 1} 路口`
-    : `过街口 ${h.loc.i + 1}`;
-  return `${site} · ${MOVE_NAME[h.move] || ''}`;
-}
+const HEAD_NAME = {
+  ew: '东西直行', ns: '南北直行', turn: '左右转',
+  pedew: '东西行人', pedns: '南北行人', crossing: '行人过街灯'
+};
 
 function phaseText(h) {
-  const ph = h.phase(game.time);
-  const rem = Math.ceil(h.remaining(game.time));
-  if (h.kind === 'crossing') {
-    if (ph === 'green') return `行人通行 ${rem}s`;
-    if (ph === 'yellow') return `行人清空 ${rem}s`;
-    return '车辆通行';
+  const tl = h.timeLeft(game.time);
+  const rem = Math.ceil(tl.sec);
+  if (h.kind === 'intersection') {
+    const ped = h.move === 'pedew' || h.move === 'pedns';
+    const who = ped ? '行人' : (h.move === 'turn' ? '转向' : '车流');
+    if (tl.phase === 'green') return `${who}通行 ${rem}s`;
+    if (tl.phase === 'yellow') return `${who}清空 ${rem}s`;
+    return `${who}禁行 ${rem}s`;
   }
-  if (ph === 'green') return `绿灯 ${rem}s`;
-  if (ph === 'yellow') return `黄灯 ${rem}s`;
-  return '红灯';
+  if (tl.phase === 'green') return `行人通行 ${rem}s`;
+  if (tl.phase === 'yellow') return `行人清空 ${rem}s`;
+  return `车辆通行 ${rem}s`;
 }
 
 function drawHpBar(h) {
@@ -650,25 +937,25 @@ function drawHpBar(h) {
   g.fillStyle = '#101820';
   g.fillRect(0, 0, W, H);
 
+  const C = h.cycle;
   const seg = (a, b, color) => {
-    a = ((a % 60) + 60) % 60;
-    b = ((b % 60) + 60) % 60;
+    a = ((a % C) + C) % C;
+    b = ((b % C) + C) % C;
+    g.fillStyle = color;
     if (b <= a) {
-      g.fillStyle = color;
-      g.fillRect(a / 60 * W, 0, W - a / 60 * W, H);
-      g.fillRect(0, 0, b / 60 * W, H);
+      g.fillRect(a / C * W, 0, W - a / C * W, H);
+      g.fillRect(0, 0, b / C * W, H);
     } else {
-      g.fillStyle = color;
-      g.fillRect(a / 60 * W, 0, (b - a) / 60 * W, H);
+      g.fillRect(a / C * W, 0, (b - a) / C * W, H);
     }
   };
 
   seg(h.start, h.start + h.green, LIGHT.green);
   seg(h.start + h.green, h.start + h.green + h.yellow, LIGHT.yellow);
 
-  const now = ((game.time % 60) + 60) % 60;
+  const now = ((game.time % C) + C) % C;
   g.fillStyle = 'rgba(255,255,255,.9)';
-  g.fillRect(now / 60 * W - 1, 0, 2, H);
+  g.fillRect(now / C * W - 1, 0, 2, H);
 }
 
 function positionHeadPanel(h) {
@@ -696,71 +983,161 @@ function updateHeadPanel() {
     return;
   }
   els.headPanel.classList.remove('hidden');
-  els.hpTitle.textContent = headTitle(h);
+  els.hpTitle.textContent = h.kind === 'intersection'
+    ? `${HEAD_NAME[h.move] || '路口灯'} · 中央路口`
+    : '人行横道 · 行人过街灯';
+  els.hpRemove.style.display = h.kind === 'intersection' ? 'none' : '';
   els.hpPhase.textContent = phaseText(h);
-  els.hpCycle.textContent = '周期 60s';
-  els.hpGreen.textContent = h.green;
-  els.hpStart.textContent = h.start;
-  els.hpNote.textContent = h.kind === 'crossing'
-    ? '行人绿灯期间车辆停车，其余时间车辆通行。'
-    : h.kind === 'ped'
-      ? '行人过街约需 10 秒，绿灯要覆盖这个时间。'
-      : '绿灯窗口末 3 秒为黄灯，其余时间红灯。';
+  els.hpCycle.textContent = `周期 ${Math.round(h.cycle)}s`;
+  if (document.activeElement !== els.hpGreen) els.hpGreen.value = h.green;
+  els.hpStart.max = Math.round(h.cycle) - 1;
+  if (document.activeElement !== els.hpStart) els.hpStart.value = h.start;
+  els.hpNote.textContent = h.kind === 'intersection'
+    ? '绿灯期间该流向通行，黄灯 3 秒；与冲突流向同时放绿会持续扣满意度。行人灯按绿灯剩余 ≥5 秒起步。'
+    : '绿灯还剩 5s 行人也会起步；行人还没离开斑马线时车辆会继续礼让。拆除返还 12 资金。';
   drawHpBar(h);
   positionHeadPanel(h);
 }
 
 /* ---------------- 建造浮窗 ---------------- */
+function refreshBuildPop() {
+  if (!game.buildSite || els.buildPop.classList.contains('hidden')) return;
+  for (const btn of els.bpGrid.querySelectorAll('button[data-move]')) {
+    const move = btn.dataset.move;
+    const info = CFG.BUILD[move];
+    if (!info) continue;
+    const capped = move === 'bridge' && game.level.bridgeCap !== undefined &&
+      game.bridges.length >= game.level.bridgeCap;
+    const afford = game.funds >= info.cost && !capped;
+    btn.disabled = !afford;
+    const small = btn.querySelector('small');
+    if (small) small.textContent = capped ? '已达上限' : afford ? `${info.desc} · ${info.cost}` : '资金不足';
+  }
+}
+
 function closeBuildPop() {
   game.buildSite = null;
   els.buildPop.classList.add('hidden');
 }
 
-function openBuildPop(site, clientX, clientY) {
-  game.buildSite = site;
-  els.bpTitle.textContent = site.name;
-
-  const heads = site.kind === 'i' ? game.headsAt(site.ix, site.iy) : game.headsAtCrossing(site.i);
-  const moves = site.kind === 'i' ? ['ns', 'ew', 'turn', 'pedns', 'pedew'] : ['crossing'];
-
-  els.bpGrid.innerHTML = moves.map(m => {
-    const built = heads.some(h => h.move === m);
-    return `<button data-move="${m}" ${built ? 'disabled' : ''}>${MOVE_NAME[m]}${built ? ' · 已建' : ''}</button>`;
-  }).join('') + (site.kind === 'i' ? '<button id="bpQuick" class="bp-quick">一键布齐（推荐）</button>' : '');
-
-  els.bpGrid.querySelectorAll('button[data-move]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      if (btn.disabled) return;
-      const h = game.buildHead(site, btn.dataset.move);
-      closeBuildPop();
-      game.selectedHead = h.id;
-      updateUI();
-    });
-  });
-
-  const quick = document.getElementById('bpQuick');
-  if (quick) {
-    quick.addEventListener('click', () => {
-      let first = null;
-      for (const m of moves) {
-        if (heads.some(h => h.move === m)) continue;
-        const h = game.buildHead(site, m);
-        if (!first) first = h;
-      }
-      closeBuildPop();
-      if (first) game.selectedHead = first.id;
-      updateUI();
-    });
-  }
-
+function placeBuildPop(clientX, clientY) {
   const stage = els.stage.getBoundingClientRect();
   els.buildPop.classList.remove('hidden');
   const pw = els.buildPop.offsetWidth || 230;
   let left = clientX - stage.left + 14;
   if (left + pw > stage.width - 12) left = clientX - stage.left - pw - 14;
-  const top = Math.max(10, Math.min(stage.height - 160, clientY - stage.top + 10));
+  const top = Math.max(10, Math.min(stage.height - 220, clientY - stage.top + 10));
   els.buildPop.style.left = Math.max(8, left) + 'px';
   els.buildPop.style.top = top + 'px';
+}
+
+function openBuildPop(x, side, clientX, clientY) {
+  const lv = game.level;
+  if (!lv.buildables.length) {
+    showToast('本关信号灯已预置，点击路口灯头调时', 2600);
+    return;
+  }
+  game.buildSite = { x, side };
+  els.bpTitle.textContent = '建造街道设施';
+
+  els.bpGrid.innerHTML = lv.buildables.map(k => {
+    const b = CFG.BUILD[k];
+    const capped = k === 'bridge' && lv.bridgeCap !== undefined && game.bridges.length >= lv.bridgeCap;
+    const afford = game.funds >= b.cost && !capped;
+    const desc = capped ? '已达上限' : afford ? `${b.desc} · ${b.cost}` : '资金不足';
+    return `<button data-move="${k}" ${afford ? '' : 'disabled'}>${b.name}<br><small>${desc}</small></button>`;
+  }).join('');
+  els.bpNote.textContent =
+    `点击街道空地可再次打开；第 ${game.levelIndex + 1} 关开放${lv.buildables.map(k => CFG.BUILD[k].name).join('、')}。` +
+    (lv.buildables.includes('store') ? ' 便利店建在点击位置对应的上/下半幅人行道。' : '') +
+    (lv.buildables.includes('mall') ? ' 商场两侧可建，车辆只进南侧商场。' : '') +
+    (lv.buildables.includes('bikeshare') ? ' 共享单车投放点建在同侧人行道，行人经过就会骑车。' : '');
+
+  els.bpGrid.querySelectorAll('button[data-move]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (btn.disabled || !game.buildSite) return;
+      const kind = btn.dataset.move;
+      let built = null;
+      if (kind === 'mall') built = game.buildMall(game.buildSite.x, game.buildSite.side);
+      else if (kind === 'bikeshare') built = game.buildBike(game.buildSite.x, game.buildSite.side);
+      else if (kind === 'store') built = game.buildStore(game.buildSite.x, game.buildSite.side);
+      else if (kind === 'bridge') built = game.buildBridge(game.buildSite.x);
+      else built = game.buildCrossing(game.buildSite.x);
+      closeBuildPop();
+      if (built && kind === 'crossing') game.selectedHead = built.id;
+      updateUI();
+    });
+  });
+
+  placeBuildPop(clientX, clientY);
+}
+
+function openStorePop(s, clientX, clientY) {
+  game.selectedHead = null;
+  els.headPanel.classList.add('hidden');
+  game.buildSite = { x: s.x, side: s.side };
+  els.bpTitle.textContent = `便利店 · Lv.${s.level}`;
+  els.bpGrid.innerHTML =
+    `<button data-move="removeStore">拆除便利店<br><small>返还 ${CFG.BUILD.store.refund} 资金</small></button>`;
+  els.bpNote.textContent =
+    `行人经过有 ${Math.round(s.chance * 100)}% 概率进店，停留 ${s.dwell} 秒，回满耐心并支付 ${s.pay} 资金。`;
+  els.bpGrid.querySelector('button').addEventListener('click', () => {
+    game.removeStore(s.id);
+    closeBuildPop();
+    updateUI();
+  });
+  placeBuildPop(clientX, clientY);
+}
+
+function openBikePop(k, clientX, clientY) {
+  game.selectedHead = null;
+  els.headPanel.classList.add('hidden');
+  game.buildSite = { x: k.x, side: k.side };
+  els.bpTitle.textContent = '共享单车投放点';
+  els.bpGrid.innerHTML =
+    `<button data-move="removeBike">拆除投放点<br><small>返还 ${CFG.BUILD.bikeshare.refund} 资金</small></button>`;
+  els.bpNote.textContent =
+    `行人经过同侧投放点会骑车，移动速度 ×${CFG.BIKE.speed}，过街或到达时自动下车。`;
+  els.bpGrid.querySelector('button').addEventListener('click', () => {
+    game.removeBike(k.id);
+    closeBuildPop();
+    updateUI();
+  });
+  placeBuildPop(clientX, clientY);
+}
+
+function openMallPop(m, clientX, clientY) {
+  game.selectedHead = null;
+  els.headPanel.classList.add('hidden');
+  game.buildSite = { x: m.x, side: m.side };
+  els.bpTitle.textContent = `商场 · Lv.${m.level}`;
+  els.bpGrid.innerHTML =
+    `<button data-move="removeMall">拆除商场<br><small>返还 ${CFG.BUILD.mall.refund} 资金</small></button>`;
+  els.bpNote.textContent =
+    `行人 ${Math.round(m.chance * 100)}% / 车辆 ${Math.round(m.vehicleChance * 100)}% 概率进店；` +
+    `停留 ${m.dwell} 秒，回满耐心并支付 ${m.pay} 资金。车辆只会进南侧商场。`;
+  els.bpGrid.querySelector('button').addEventListener('click', () => {
+    game.removeMall(m.id);
+    closeBuildPop();
+    updateUI();
+  });
+  placeBuildPop(clientX, clientY);
+}
+
+function openBridgePop(b, clientX, clientY) {
+  game.selectedHead = null;
+  els.headPanel.classList.add('hidden');
+  game.buildSite = { x: b.x };
+  els.bpTitle.textContent = '过街天桥';
+  els.bpGrid.innerHTML =
+    `<button data-move="removeBridge">拆除天桥<br><small>返还 ${CFG.BUILD.bridge.refund} 资金</small></button>`;
+  els.bpNote.textContent = '行人从桥上过街，不占用车辆通行时间。';
+  els.bpGrid.querySelector('button').addEventListener('click', () => {
+    game.removeBridge(b.id);
+    closeBuildPop();
+    updateUI();
+  });
+  placeBuildPop(clientX, clientY);
 }
 
 /* ---------------- 交互 ---------------- */
@@ -779,11 +1156,40 @@ function hitHead(x, y) {
   return null;
 }
 
-function nearestBuildSite(x, y) {
-  for (const site of Network.buildSites) {
-    if (Math.hypot(x - site.x, y - site.y) <= (site.kind === 'i' ? 56 : 50)) return site;
+function hitBridge(x, y) {
+  if (Math.abs(y - Network.roadY) > CFG.HALF + 8) return null;
+  for (const b of game.bridges) {
+    if (Math.abs(x - b.x) < 26) return b;
   }
   return null;
+}
+
+function hitStore(x, y) {
+  for (const s of game.stores) {
+    const r = game.storeRect(s);
+    if (x >= r.x - 4 && x <= r.x + r.w + 4 && y >= r.y - 4 && y <= r.y + r.h + 4) return s;
+  }
+  return null;
+}
+
+function hitMall(x, y) {
+  for (const m of game.malls) {
+    const r = game.storeRect(m);
+    if (x >= r.x - 4 && x <= r.x + r.w + 4 && y >= r.y - 4 && y <= r.y + r.h + 4) return m;
+  }
+  return null;
+}
+
+function hitBike(x, y) {
+  for (const k of game.bikeStations) {
+    const r = game.bikeRect(k);
+    if (x >= r.x - 3 && x <= r.x + r.w + 3 && y >= r.y - 3 && y <= r.y + r.h + 3) return k;
+  }
+  return null;
+}
+
+function onStreet(x, y) {
+  return Math.abs(y - Network.roadY) <= CFG.HALF + 10 && x > 18 && x < CFG.W - 18;
 }
 
 function hideHint() {
@@ -797,15 +1203,29 @@ function showToast(html, ms) {
   els.toast.innerHTML = html;
   els.toast.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => els.toast.classList.remove('show'), ms || 4600);
+  toastTimer = setTimeout(() => els.toast.classList.remove('show'), ms || 3600);
 }
 
 function startLevelUI() {
   els.hint.classList.remove('hide');
-  els.hint.textContent = '先建造信号灯，再点「开始运营」';
+  const lv = game.level;
+  const startFunds = lv.startFunds !== undefined ? lv.startFunds : CFG.TD.startFunds;
+  const tight = lv.buildables.includes('bridge') && startFunds < 3 * CFG.BUILD.bridge.cost;
+  els.hint.textContent = lv.layout === 'cross'
+    ? '点击中央路口的灯头配时：东西 → 转向 → 南北，避免冲突同绿'
+    : lv.buildables.includes('bikeshare')
+    ? '点击街道建共享单车投放点与过街设施：单车只服务同侧行人'
+    : lv.buildables.includes('mall')
+    ? '点击街道建商场与过街设施：商场南侧才能吸引车辆'
+    : lv.buildables.includes('store')
+    ? '点击街道建便利店与过街设施：便利店只服务同侧人行道'
+    : lv.buildables.includes('bridge')
+      ? (tight
+          ? '预算有限：先决定哪股人流走天桥，再用红绿灯补位'
+          : '点击街道铺开过街天桥，或建红绿灯后调时')
+      : '点击街道放置人行横道，再点灯头调时';
   clearTimeout(hintTimer);
   hintTimer = setTimeout(hideHint, 12000);
-  const lv = game.level;
   showToast(`<b>第 ${game.levelIndex + 1} 关 · ${lv.name}</b><br><span>${lv.brief}</span>`);
 }
 
@@ -814,7 +1234,8 @@ canvas.addEventListener('pointermove', (e) => {
   const p = toMap(e);
   const h = hitHead(p.x, p.y);
   game.hoverHead = h ? h.id : null;
-  canvas.style.cursor = h || (game.buildMode && nearestBuildSite(p.x, p.y)) ? 'pointer' : 'default';
+  const over = h || hitBridge(p.x, p.y) || hitStore(p.x, p.y) || hitMall(p.x, p.y) || hitBike(p.x, p.y) || onStreet(p.x, p.y);
+  canvas.style.cursor = over ? 'pointer' : 'default';
 });
 canvas.addEventListener('pointerleave', () => { game.hoverHead = null; });
 
@@ -822,42 +1243,56 @@ canvas.addEventListener('pointerdown', (e) => {
   if (game.state === 'menu' || game.state === 'ended') return;
   const p = toMap(e);
 
-  if (game.buildMode) {
-    const site = nearestBuildSite(p.x, p.y);
-    if (site) {
-      openBuildPop(site, e.clientX, e.clientY);
-      return;
-    }
-  }
-
   const h = hitHead(p.x, p.y);
   if (h) {
     game.selectedHead = h.id;
     closeBuildPop();
     hideHint();
-  } else {
-    game.selectedHead = null;
-    closeBuildPop();
+    updateUI();
+    return;
   }
-  updateUI();
-});
 
-els.buildBtn.addEventListener('click', () => {
-  if (game.state === 'menu' || game.state === 'ended') return;
-  game.buildMode = !game.buildMode;
+  const bridge = hitBridge(p.x, p.y);
+  if (bridge) {
+    openBridgePop(bridge, e.clientX, e.clientY);
+    return;
+  }
+
+  const store = hitStore(p.x, p.y);
+  if (store) {
+    openStorePop(store, e.clientX, e.clientY);
+    return;
+  }
+
+  const mall = hitMall(p.x, p.y);
+  if (mall) {
+    openMallPop(mall, e.clientX, e.clientY);
+    return;
+  }
+
+  const bike = hitBike(p.x, p.y);
+  if (bike) {
+    openBikePop(bike, e.clientX, e.clientY);
+    return;
+  }
+
+  if (onStreet(p.x, p.y)) {
+    const x = Math.max(Network.crossMinX, Math.min(Network.crossMaxX, p.x));
+    const near = game.nearestCrossing(x);
+    if (near && near.d < 34) {
+      game.selectedHead = near.id;
+      closeBuildPop();
+      updateUI();
+      return;
+    }
+    openBuildPop(x, p.y < Network.roadY ? 'north' : 'south', e.clientX, e.clientY);
+    return;
+  }
+
   game.selectedHead = null;
   closeBuildPop();
-  els.headPanel.classList.add('hidden');
-  els.buildBtn.classList.toggle('on', game.buildMode);
-  els.hint.textContent = game.buildMode
-    ? '建造模式：点击路口 / 过街口添加灯头'
-    : '点击信号灯打开配时浮窗';
-  els.hint.classList.remove('hide');
-  clearTimeout(hintTimer);
-  hintTimer = setTimeout(hideHint, 8000);
+  updateUI();
 });
-
-els.startCta.addEventListener('click', () => game.startRun());
 
 document.querySelectorAll('.hp-step').forEach(btn => {
   btn.addEventListener('click', () => {
@@ -866,11 +1301,35 @@ document.querySelectorAll('.hp-step').forEach(btn => {
     const dir = parseInt(btn.dataset.dir, 10);
     if (btn.dataset.hp === 'green') {
       h.green = Math.max(CFG.GREEN_MIN, Math.min(CFG.GREEN_MAX, h.green + dir));
+      h.start = ((h.start % h.cycle) + h.cycle) % h.cycle;
     } else {
-      h.start = ((h.start + dir) % 60 + 60) % 60;
+      h.start = ((h.start + dir) % h.cycle + h.cycle) % h.cycle;
     }
     updateUI();
   });
+});
+
+els.hpGreen.addEventListener('change', () => {
+  const h = game.signals.find(x => x.id === game.selectedHead);
+  if (!h) return;
+  const v = Math.round(parseFloat(els.hpGreen.value));
+  h.green = Number.isFinite(v)
+    ? Math.max(CFG.GREEN_MIN, Math.min(CFG.GREEN_MAX, v))
+    : h.green;
+  h.start = ((h.start % h.cycle) + h.cycle) % h.cycle;
+  els.hpGreen.value = h.green;
+  updateUI();
+});
+
+els.hpStart.addEventListener('change', () => {
+  const h = game.signals.find(x => x.id === game.selectedHead);
+  if (!h) return;
+  const v = Math.round(parseFloat(els.hpStart.value));
+  h.start = Number.isFinite(v)
+    ? ((v % h.cycle) + h.cycle) % h.cycle
+    : h.start;
+  els.hpStart.value = h.start;
+  updateUI();
 });
 
 els.hpRemove.addEventListener('click', () => {
@@ -914,9 +1373,7 @@ document.querySelectorAll('.step[data-spd]').forEach((btn) => {
 });
 
 els.btnPause.addEventListener('click', () => {
-  if (game.state === 'build') {
-    game.startRun();
-  } else if (game.state === 'playing') {
+  if (game.state === 'playing') {
     game.state = 'paused';
     els.btnPause.textContent = '继续';
   } else if (game.state === 'paused') {
@@ -927,24 +1384,29 @@ els.btnPause.addEventListener('click', () => {
 
 els.btnRestart.addEventListener('click', () => {
   els.modal.classList.add('hidden');
-  game.reset(game.levelIndex, 'build');
+  game.reset(game.levelIndex, 'playing');
   startLevelUI();
 });
 
-els.speedGroup.querySelectorAll('button').forEach((btn) => {
+els.levelTabs.querySelectorAll('button').forEach(btn => {
   btn.addEventListener('click', () => {
-    game.speed = parseInt(btn.dataset.speed, 10) || 1;
-    els.speedGroup.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === btn));
+    const i = +btn.dataset.level;
+    if (i === game.levelIndex) return;
+    els.modal.classList.add('hidden');
+    game.reset(i, 'menu');
+    showIntro();
   });
+});
+
+els.speedRange.addEventListener('input', () => {
+  game.speed = Math.max(1, Math.min(10, parseInt(els.speedRange.value, 10) || 1));
+  els.speedVal.textContent = game.speed + '×';
 });
 
 window.addEventListener('keydown', (e) => {
   if (e.code === 'Space') {
     e.preventDefault();
     els.btnPause.click();
-  } else if (e.key === '1' || e.key === '2' || e.key === '3') {
-    const btn = els.speedGroup.querySelector(`[data-speed="${e.key}"]`);
-    if (btn) btn.click();
   }
 });
 
@@ -952,75 +1414,152 @@ window.addEventListener('resize', () => updateHeadPanel());
 
 /* ---------------- 弹窗 ---------------- */
 function showIntro() {
+  const lv = game.level;
+  const n = game.levelIndex + 1;
+  const pedMax = (lv.patience && lv.patience.ped) || CFG.TD.patience.ped;
+  const startFunds = lv.startFunds !== undefined ? lv.startFunds : CFG.TD.startFunds;
+  const scale = lv.incomeScale !== undefined ? lv.incomeScale : 1;
+  const tight = lv.buildables.includes('bridge') && startFunds < 3 * CFG.BUILD.bridge.cost;
+  const isCross = lv.layout === 'cross';
+  const builds = lv.buildables.map(k => CFG.BUILD[k].name).join('、');
+  const budgetNote = tight
+    ? ` 本关开局只有 <b>${startFunds}</b> 资金，建不出三座天桥，到达资金仅按 <b>${Math.round(scale * 100)}%</b> 计入。`
+    : '';
+  const shopNotes = [];
+  if (lv.buildables.includes('store') || lv.buildables.includes('mall')) {
+    shopNotes.push(` 本关开局 <b>${startFunds}</b> 资金` +
+      (lv.bridgeCap !== undefined ? `、天桥最多 <b>${lv.bridgeCap}</b> 座` : '') + '。');
+    if (lv.buildables.includes('store')) {
+      shopNotes.push(`便利店 Lv.1：同侧行人 <b>${Math.round(CFG.STORE.enterChance * 100)}%</b> 概率进店，` +
+        `停留 <b>${CFG.STORE.levels[0].dwell}</b> 秒，回满耐心并支付 <b>${CFG.STORE.levels[0].pay}</b> 资金。`);
+    }
+    if (lv.buildables.includes('mall')) {
+      shopNotes.push(`商场 Lv.1：行人/车辆 <b>${Math.round(CFG.MALL.pedChance * 100)}%/${Math.round(CFG.MALL.vehicleChance * 100)}%</b> 概率进店` +
+        `（车辆只进南侧），停留 <b>${CFG.MALL.levels[0].dwell}</b> 秒，回满耐心并支付 <b>${CFG.MALL.levels[0].pay}</b> 资金。`);
+    }
+  }
+  const storeNote = shopNotes.length ? ' ' + shopNotes.join(' ') : '';
+  const bikeNote = lv.buildables.includes('bikeshare')
+    ? ` 共享单车投放点：行人经过同侧投放点会骑车，移动速度 ×${CFG.BIKE.speed}，过街或到达时自动下车。`
+    : '';
+  const lead = isCross
+    ? `左上角写字楼的居民要前往右上、左下、右下三个居民区，需要跨过横向和纵向道路。
+       车辆从四个方向驶来，有直行、右转和左转。中央路口已经预置 5 个灯头：东西直行、南北直行、左右转、东西行人、南北行人。
+       冲突流向同时放绿会持续扣 <b>满意度</b>；点击路口的灯头分别配时。`
+    : lv.offices.length > 1
+      ? `下班了：上方 ${lv.offices.length} 栋写字楼的居民分别回下方 ${lv.homes.length} 栋居民楼。
+       本关步行居民耐心上限只有 <b>${pedMax}</b> 秒，过街点必须铺开到街道各处。${budgetNote}${storeNote}${bikeNote}
+       移动会消耗 <b>耐心值</b>，等待时按 <b>3 倍</b> 消耗；抵达时剩余耐心会变成 <b>建造资金</b>。
+       耐心为负会持续扣除 <b>满意度</b>，满意度归零即挑战失败。`
+      : `行人从上方写字楼出发、前往下方居民楼；车辆从左侧驶向右侧。
+       移动会消耗 <b>耐心值</b>，等待时按 <b>3 倍</b> 消耗；抵达时剩余耐心会变成 <b>建造资金</b>。
+       耐心为负会持续扣除 <b>满意度</b>，满意度归零即挑战失败。`;
+  const priceTags = lv.buildables.map(k => `${CFG.BUILD[k].name} ${CFG.BUILD[k].cost}`).join(' / ');
+  const buildTip = lv.buildables.includes('mall')
+    ? '商场两侧可建，车辆只进南侧商场；便利店/商场都会回满耐心并付费。'
+    : lv.buildables.includes('store')
+      ? `便利店只服务同侧人行道，行人进店回满耐心并付费` +
+        (lv.bridgeCap !== undefined ? `；本关最多 ${lv.bridgeCap} 座天桥。` : '。')
+      : lv.buildables.includes('bikeshare')
+        ? `共享单车投放点建在同侧人行道，行人经过即骑车；覆盖写字楼到过街口、过街口到居民区的长路。`
+        : lv.buildables.includes('bridge')
+        ? (tight
+            ? `预算只够一座桥 + 两盏灯，本关最多 ${lv.bridgeCap} 座桥；红绿灯默认绿灯 ${lv.lightGreen} 秒。`
+            : `天桥更稳；红绿灯默认绿灯 ${lv.lightGreen} 秒，可按需调整。`)
+        : '';
+
   els.modalCard.innerHTML = `
-    <div class="eyebrow">TRAFFIC SIGNAL LAB</div>
-    <h2>绿波城市</h2>
-    <p class="sub">你是这座城市的交通规划师</p>
-    <p class="intro-lead">
-      这一版里，信号灯由你自己建造。在路口放置 <b>南北直行 / 东西直行 / 转向 / 行人</b> 灯头，
-      用地图上的浮窗为每个灯头安排绿灯窗口；没有灯的方向自由通行，但车流交叠会记冲突并扣分。
-    </p>
+    <div class="eyebrow">第 ${n} 关 · ${lv.name}</div>
+    <h2>交通塔防 · ${lv.name}</h2>
+    <p class="sub">${isCross ? '给中央路口配时，守住居民的满意度' : `用${builds}守住居民的满意度`}</p>
+    <p class="intro-lead">${lead}</p>
     <div class="intro-grid">
-      <div class="intro-item"><h4>① 建造灯头</h4><p>先点「建造信号灯」，再点路口，选择要控制的流向。</p></div>
-      <div class="intro-item"><h4>② 调整窗口</h4><p>点灯头打开浮窗，设置绿灯时长与 60 秒周期内的起始时刻。</p></div>
-      <div class="intro-item"><h4>③ 开始运营</h4><p>建造完成后开始计时，结算时同时看等待与冲突。</p></div>
+      <div class="intro-item"><h4>① 攒资金</h4><p>${isCross
+        ? '本关没有建造项，资金只作结算参考；居民到达时仍会带来资金。'
+        : lv.buildables.includes('store') || lv.buildables.includes('mall')
+          ? `本关到达资金按 ${Math.round(scale * 100)}% 计入；便利店/商场付款全额计入。`
+          : tight
+            ? `本关到达资金按 ${Math.round(scale * 100)}% 计入，主要靠开局 ${startFunds} 资金做取舍。`
+            : '车辆一路通行会带来耐心资金，但行人没有过街设施就只能一直等。'}</p></div>
+      <div class="intro-item">${isCross
+        ? '<h4>② 路口灯头</h4><p>点击 5 个灯头分别配时。参考相位：东西直行 + 东西行人 0–23s；左右转 26–32s；南北直行 + 南北行人 35–58s。</p>'
+        : `<h4>② 建${builds}</h4><p>点击街道空地建造：${priceTags} 资金。${buildTip}</p>`}</div>
+      <div class="intro-item"><h4>③ 撑过 ${lv.duration} 秒</h4><p>满意度保持在 0 以上即通关；耐心为负的居民会持续扣满意度。</p></div>
     </div>
-    <button class="primary" id="btnStart">进入建造</button>
+    <button class="primary" id="btnStart">开始运营</button>
   `;
   $('btnStart').addEventListener('click', () => {
     els.modal.classList.add('hidden');
-    game.state = 'build';
-    els.startCta.classList.remove('hidden');
-    els.btnPause.textContent = '开始';
+    game.state = 'playing';
     updateUI(true);
     startLevelUI();
   });
   els.modal.classList.remove('hidden');
 }
 
-function showResult() {
-  const st = game.cache;
-  const score = Math.round(game.score);
-  const grade = gradeOf(score);
-  const isLast = game.levelIndex >= LEVELS.length - 1;
+function showResult(win) {
+  const rep = Math.max(0, Math.round(game.reputation));
+  const grade = win ? gradeOf(rep) : 'F';
+  const totalArr = game.arrived.car + game.arrived.bike + game.arrived.ped;
+  const totalLost = game.lost.car + game.lost.bike + game.lost.ped;
+  const next = game.levelIndex + 1 < LEVELS.length ? game.levelIndex + 1 : null;
+  const pedMax = (game.level.patience && game.level.patience.ped) || CFG.TD.patience.ped;
   const lv = game.level;
+  const startFunds = lv.startFunds !== undefined ? lv.startFunds : CFG.TD.startFunds;
+  const tight = lv.buildables.includes('bridge') && startFunds < 3 * CFG.BUILD.bridge.cost;
+  const failTip = lv.layout === 'cross'
+    ? '提示：同时放行冲突流向会持续扣满意度；参考相位：东西+人东 0–23s、转向 26–32s、南北+人南 35–58s。'
+    : lv.buildables.includes('bikeshare')
+    ? '提示：只建过街设施，长距离步行会耗尽耐心；写字楼到路口、路口到居民区两段各放共享单车投放点。'
+    : lv.buildables.includes('mall')
+    ? '提示：只建过街设施，行人会被长路线拖垮；商场要铺在同侧人流上，南侧商场还能接待车辆。'
+    : lv.buildables.includes('store')
+    ? '提示：只建便利店过不了街，只建过街设施行人会被耐心拖垮；店沿同侧人流，过街覆盖三股通勤流。'
+    : lv.buildables.includes('bridge')
+      ? (tight
+          ? '提示：纯天桥会漏掉一股人流，纯红绿灯会拖垮车流；用一座天桥补中段，两股短流用红绿灯。'
+          : `提示：行人耐心只有 ${pedMax} 秒，单点过街救不了三股通勤流；把天桥铺到街道左、中、右。`)
+      : '提示：尽早建第一盏灯；行人会抢绿灯最后 5 秒起步，车辆礼让会拖慢车流。';
 
   els.modalCard.innerHTML = `
-    <div class="eyebrow">第 ${game.levelIndex + 1} 关 · ${lv.name} · 完成</div>
+    <div class="eyebrow">第 ${game.levelIndex + 1} 关 · ${game.level.name} · ${win ? '完成' : '失败'}</div>
     <div class="result-top">
       <div class="grade-big ${grade.toLowerCase()}">${grade}</div>
       <div>
-        <div class="result-score">${score}<span>分</span></div>
-        <div class="result-meta">加权等待 ${game.weightedWait.toFixed(1)} 秒 · 冲突 ${game.conflicts} 次</div>
+        <div class="result-score">${rep}<span>满意度剩余</span></div>
+        <div class="result-meta">${win ? '居民通勤秩序守住了' : '满意度归零：耐心为负的居民拖垮了运营'}</div>
       </div>
     </div>
     <div class="result-list">
-      <div class="result-row"><span class="dot car"></span><span class="rk">机动车</span>
-        <span class="rv">${st.car.avg.toFixed(1)} s</span><span class="rc">${st.car.done} 辆通过</span></div>
-      <div class="result-row"><span class="dot bike"></span><span class="rk">非机动车</span>
-        <span class="rv">${st.bike.avg.toFixed(1)} s</span><span class="rc">${st.bike.done} 辆通过</span></div>
-      <div class="result-row"><span class="dot ped"></span><span class="rk">行人</span>
-        <span class="rv">${st.ped.avg.toFixed(1)} s</span><span class="rc">${st.ped.done} 人通过</span></div>
-      <div class="result-row"><span class="dot conflict"></span><span class="rk">冲突</span>
-        <span class="rv">${game.conflicts} 次</span><span class="rc">越少越好</span></div>
+      <div class="result-row"><span class="dot car"></span><span class="rk">到达居民</span>
+        <span class="rv">${totalArr} 位</span><span class="rc">车辆 ${game.arrived.car + game.arrived.bike}</span></div>
+      <div class="result-row"><span class="dot ped"></span><span class="rk">流失居民</span>
+        <span class="rv">${totalLost} 位</span><span class="rc">耐心耗尽</span></div>
+      <div class="result-row"><span class="dot bike"></span><span class="rk">剩余资金</span>
+        <span class="rv">${Math.floor(game.funds)}</span><span class="rc">未花完的建造资金</span></div>
     </div>
-    <p class="score-note">评分 = 100 − 1.6 ×（机动车等待 × 0.5 + 非机动车 × 0.25 + 行人 × 0.25）− 5 × 冲突次数。无灯方向虽然不等待，但交叠会重罚，装灯要能同时压住冲突与等待。</p>
+    <p class="score-note">${win
+      ? '结算看剩余满意度：80 以上 S，60 以上 A，30 以上 B。'
+      : failTip}</p>
     <div class="result-actions">
       <button class="ghost" id="btnAgain">重玩本关</button>
-      <button class="primary" id="btnNext">${isLast ? '再玩一次' : '进入下一关'}</button>
+      ${next !== null ? `<button class="primary" id="btnNext">下一关 · ${LEVELS[next].name}</button>` : ''}
     </div>
   `;
 
   $('btnAgain').addEventListener('click', () => {
     els.modal.classList.add('hidden');
-    game.reset(game.levelIndex, 'build');
+    game.reset(game.levelIndex, 'playing');
     startLevelUI();
   });
-  $('btnNext').addEventListener('click', () => {
-    els.modal.classList.add('hidden');
-    game.reset(isLast ? 0 : game.levelIndex + 1, 'build');
-    startLevelUI();
-  });
+  const btnNext = $('btnNext');
+  if (btnNext) {
+    btnNext.addEventListener('click', () => {
+      els.modal.classList.add('hidden');
+      game.reset(next, 'menu');
+      showIntro();
+    });
+  }
 
   els.modal.classList.remove('hidden');
 }
@@ -1041,19 +1580,6 @@ function drawPausedOverlay() {
   ctx.textAlign = 'start';
 }
 
-function drawBuildOverlay() {
-  ctx.fillStyle = 'rgba(8,16,22,.18)';
-  ctx.fillRect(0, 0, CFG.W, CFG.H);
-  ctx.fillStyle = 'rgba(226,242,250,.9)';
-  ctx.font = '600 22px "Segoe UI","Microsoft YaHei",sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('建造阶段', CFG.W / 2, 78);
-  ctx.font = '400 12px "Segoe UI","Microsoft YaHei",sans-serif';
-  ctx.fillStyle = 'rgba(170,200,215,.85)';
-  ctx.fillText('点击路口建造灯头，完成后点「开始运营」', CFG.W / 2, 100);
-  ctx.textAlign = 'start';
-}
-
 let last = performance.now();
 
 function frame(now) {
@@ -1066,7 +1592,6 @@ function frame(now) {
 
   drawScene(ctx, game);
   if (game.state === 'paused') drawPausedOverlay();
-  if (game.state === 'build') drawBuildOverlay();
 
   game.uiAcc += raw;
   if (game.uiAcc >= 0.12) {
@@ -1079,7 +1604,6 @@ function frame(now) {
 
 /* ---------------- 启动 ---------------- */
 game.reset(0, 'menu');
-game.refreshScore();
 updateUI(true);
 showIntro();
 requestAnimationFrame(frame);

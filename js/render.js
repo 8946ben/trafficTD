@@ -156,10 +156,37 @@ function buildStaticMap() {
     g.beginPath(); g.moveTo(0, y - CFG.CAR_W); g.lineTo(CFG.W, y - CFG.CAR_W); g.stroke();
     g.beginPath(); g.moveTo(0, y + CFG.CAR_W); g.lineTo(CFG.W, y + CFG.CAR_W); g.stroke();
 
-    for (const c of Network.crossings) {
-      drawZebra(g, c.x - CFG.CROSS_W / 2, y - CFG.ASPHALT,
-        c.x + CFG.CROSS_W / 2, y + CFG.ASPHALT, false);
-    }
+  } else if (Network.layout === 'cross') {
+    const y = Network.roadY, x = Network.cross.x;
+    drawRoad(g, 'H', y);
+    drawRoad(g, 'V', x);
+
+    g.strokeStyle = PAL.center;
+    g.lineWidth = 1.5;
+    g.setLineDash([10, 10]);
+    g.beginPath(); g.moveTo(0, y); g.lineTo(CFG.W, y); g.stroke();
+    g.beginPath(); g.moveTo(x, 0); g.lineTo(x, CFG.H); g.stroke();
+    g.setLineDash([]);
+
+    g.strokeStyle = PAL.edge;
+    g.lineWidth = 1;
+    g.beginPath(); g.moveTo(0, y - CFG.CAR_W); g.lineTo(CFG.W, y - CFG.CAR_W); g.stroke();
+    g.beginPath(); g.moveTo(0, y + CFG.CAR_W); g.lineTo(CFG.W, y + CFG.CAR_W); g.stroke();
+    g.beginPath(); g.moveTo(x - CFG.CAR_W, 0); g.lineTo(x - CFG.CAR_W, CFG.H); g.stroke();
+    g.beginPath(); g.moveTo(x + CFG.CAR_W, 0); g.lineTo(x + CFG.CAR_W, CFG.H); g.stroke();
+
+    g.fillStyle = PAL.box;
+    g.fillRect(x - CFG.HALF, y - CFG.HALF, CFG.HALF * 2, CFG.HALF * 2);
+
+    const northY = y - CFG.HALF + 4;
+    const southY = y + CFG.HALF - 4;
+    const westX = x - CFG.HALF + 4;
+    const eastX = x + CFG.HALF - 4;
+    drawZebra(g, westX, northY - 5, eastX, northY + 5, true);
+    drawZebra(g, westX, southY - 5, eastX, southY + 5, true);
+    drawZebra(g, westX - 5, northY, westX + 5, southY, false);
+    drawZebra(g, eastX - 5, northY, eastX + 5, southY, false);
+
   } else {
     for (const y of CFG.IY) drawRoad(g, 'H', y);
     for (const x of CFG.IX) drawRoad(g, 'V', x);
@@ -255,6 +282,24 @@ function drawHeadBadge(ctx, head, selected, hovered) {
   ctx.textAlign = 'center';
   ctx.fillText(head.label || MOVE_LABEL[head.move] || '', bx + 12, by + 29);
   ctx.textAlign = 'start';
+
+  // 灯头旁的相位倒计时
+  const tl = head.timeLeft(gameTime);
+  const mark = tl.phase === 'red' ? '红' : tl.phase === 'yellow' ? '黄' : '绿';
+  const txt = `${mark} ${Math.max(0, Math.ceil(tl.sec))}s`;
+  const cy = by + 17;
+  ctx.save();
+  ctx.font = '700 13px "Segoe UI","Microsoft YaHei",sans-serif';
+  const tw = ctx.measureText(txt).width;
+  ctx.fillStyle = 'rgba(8,13,18,.76)';
+  rr(ctx, bx - 13 - tw, cy - 9, tw + 12, 18, 6);
+  ctx.fill();
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = phaseColor(tl.phase);
+  ctx.fillText(txt, bx - 7, cy);
+  ctx.restore();
+  ctx.textAlign = 'start';
 }
 
 function drawIntersectionSignals(ctx, game, site) {
@@ -277,45 +322,67 @@ function drawIntersectionSignals(ctx, game, site) {
   }
 }
 
-function drawCrossingSignals(ctx, game, site) {
-  const head = game.headsAtCrossing(site.i)[0];
-  if (head) {
-    const ph = head.phase(game.time);
-    const carGo = ph === 'red';
-    const c = carGo ? LIGHT.green : ph === 'yellow' ? LIGHT.yellow : LIGHT.red;
-    drawStopLine(ctx, site.x - CFG.XING_STOP, site.y + 1, site.x - CFG.XING_STOP, site.y + CFG.ASPHALT, c);
-    drawStopLine(ctx, site.x + CFG.XING_STOP, site.y - 1, site.x + CFG.XING_STOP, site.y - CFG.ASPHALT, c);
+function drawCrossSignals(ctx, game) {
+  const x = Network.cross.x, y = Network.cross.y;
+  const ew = game.headForMove('ew');
+  const ns = game.headForMove('ns');
+  const cEW = ew ? phaseColor(ew.phase(game.time)) : 'rgba(240,246,250,.55)';
+  const cNS = ns ? phaseColor(ns.phase(game.time)) : 'rgba(240,246,250,.55)';
 
-    ctx.strokeStyle = 'rgba(48,60,68,.55)';
+  drawStopLine(ctx, x - CFG.STOP_OFF, y + 1, x - CFG.STOP_OFF, y + CFG.ASPHALT, cEW);
+  drawStopLine(ctx, x + CFG.STOP_OFF, y - 1, x + CFG.STOP_OFF, y - CFG.ASPHALT, cEW);
+  drawStopLine(ctx, x + 1, y + CFG.STOP_OFF, x + CFG.ASPHALT, y + CFG.STOP_OFF, cNS);
+  drawStopLine(ctx, x - 1, y - CFG.STOP_OFF, x - CFG.ASPHALT, y - CFG.STOP_OFF, cNS);
+
+  for (const h of game.signals) {
+    if (h.kind === 'intersection') {
+      drawHeadBadge(ctx, h, game.selectedHead === h.id, game.hoverHead === h.id);
+    }
+  }
+
+  if (game.conflicts > 0) {
+    ctx.strokeStyle = 'rgba(240,104,107,.9)';
     ctx.lineWidth = 3;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(head.badgeX + 12, head.badgeY + 34);
-    ctx.lineTo(head.badgeX + 12, site.y - CFG.HALF + 2);
+    ctx.setLineDash([7, 5]);
+    rr(ctx, x - CFG.HALF - 10, y - CFG.HALF - 10, CFG.HALF * 2 + 20, CFG.HALF * 2 + 20, 8);
     ctx.stroke();
-    ctx.lineCap = 'butt';
-
-    drawHeadBadge(ctx, head, game.selectedHead === head.id, game.hoverHead === head.id);
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(240,104,107,.95)';
+    ctx.font = '700 11px "Segoe UI","Microsoft YaHei",sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('信号冲突', x, y - CFG.HALF - 20);
+    ctx.textAlign = 'start';
   }
 }
 
-function drawBuildSites(ctx, game) {
-  if (!game.buildMode) return;
-  ctx.save();
-  ctx.strokeStyle = 'rgba(90,214,255,.55)';
-  ctx.lineWidth = 2;
-  ctx.setLineDash([6, 6]);
-  ctx.lineDashOffset = -(game.time * 14) % 12;
-  for (const site of Network.buildSites) {
-    if (site.kind === 'i') {
-      rr(ctx, site.x - CFG.HALF - 8, site.y - CFG.HALF - 8, (CFG.HALF + 8) * 2, (CFG.HALF + 8) * 2, 10);
-    } else {
-      rr(ctx, site.x - 30, site.y - 46, 60, 92, 10);
-    }
-    ctx.stroke();
+function drawCrossing(ctx, game, head) {
+  const x = head.x;
+  const y = Network.roadY;
+
+  // 建造后才出现的人行横道
+  ctx.fillStyle = PAL.cross;
+  ctx.globalAlpha = 0.9;
+  for (let yy = y - CFG.ASPHALT; yy < y + CFG.ASPHALT; yy += 8) {
+    ctx.fillRect(x - CFG.CROSS_W / 2, yy, CFG.CROSS_W, 4.4);
   }
-  ctx.setLineDash([]);
-  ctx.restore();
+  ctx.globalAlpha = 1;
+
+  const ph = head.phase(game.time);
+  const carGo = ph === 'red';
+  const c = carGo ? LIGHT.green : ph === 'yellow' ? LIGHT.yellow : LIGHT.red;
+  drawStopLine(ctx, x - CFG.XING_STOP, y + 1, x - CFG.XING_STOP, y + CFG.ASPHALT, c);
+  drawStopLine(ctx, x + CFG.XING_STOP, y - 1, x + CFG.XING_STOP, y - CFG.ASPHALT, c);
+
+  ctx.strokeStyle = 'rgba(48,60,68,.55)';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(head.badgeX + 12, head.badgeY + 34);
+  ctx.lineTo(head.badgeX + 12, y - CFG.HALF + 2);
+  ctx.stroke();
+  ctx.lineCap = 'butt';
+
+  drawHeadBadge(ctx, head, game.selectedHead === head.id, game.hoverHead === head.id);
 }
 
 /* ---------------- 交通参与者 ---------------- */
@@ -362,13 +429,6 @@ function drawVehicle(ctx, v) {
 
 function drawPed(ctx, ped, t) {
   const p = ped.pos();
-  const legs = ped.route.legs;
-  const last = legs[ped.legIdx];
-  let alpha = 1;
-  if (ped.legIdx === legs.length - 1 && last && last.len - ped.d < 30) {
-    alpha = Math.max(0, (last.len - ped.d) / 30);
-  }
-  ctx.globalAlpha = alpha;
 
   if (ped.waiting) {
     const pulse = 0.5 + 0.5 * Math.sin(t * 5 + p.x * 0.1);
@@ -376,6 +436,18 @@ function drawPed(ctx, ped, t) {
     ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.arc(p.x, p.y, 6 + pulse * 1.6, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  if (ped.riding) {
+    ctx.strokeStyle = '#2f8f86';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.arc(p.x - 2.6, p.y + 2.6, 2, 0, Math.PI * 2);
+    ctx.arc(p.x + 2.6, p.y + 2.6, 2, 0, Math.PI * 2);
+    ctx.moveTo(p.x - 2.6, p.y + 2.6);
+    ctx.lineTo(p.x, p.y - 0.4);
+    ctx.lineTo(p.x + 2.6, p.y + 2.6);
     ctx.stroke();
   }
 
@@ -397,6 +469,236 @@ function drawPed(ctx, ped, t) {
 /* ---------------- 主渲染 ---------------- */
 let gameTime = 0;
 
+/* ---------------- 塔防标记 / 耐心条 / 飘字 ---------------- */
+function drawOffice(ctx, r, label) {
+  ctx.fillStyle = 'rgba(60,80,95,.22)';
+  rr(ctx, r.x + 3, r.y + 4, r.w, r.h, 8);
+  ctx.fill();
+  ctx.fillStyle = '#cfdde7';
+  rr(ctx, r.x, r.y, r.w, r.h, 8);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(86,118,140,.7)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fillStyle = '#5b7d92';
+  rr(ctx, r.x + 37, r.y + 70, 16, 30, 3);
+  ctx.fill();
+  ctx.fillStyle = '#3f5d70';
+  ctx.font = '600 10.5px "Segoe UI","Microsoft YaHei",sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(label, r.x + r.w / 2, r.y + 17);
+  ctx.textAlign = 'start';
+}
+
+function drawHome(ctx, r) {
+  ctx.fillStyle = 'rgba(60,80,95,.22)';
+  rr(ctx, r.x + 3, r.y + 4, r.w, r.h, 8);
+  ctx.fill();
+  ctx.fillStyle = '#e9cba7';
+  rr(ctx, r.x, r.y, r.w, r.h, 8);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(160,116,66,.7)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fillStyle = '#8a5c2f';
+  rr(ctx, r.x + 37, r.y, 16, 30, 3);
+  ctx.fill();
+  if (r.y < Network.roadY) {
+    rr(ctx, r.x + 37, r.y + r.h - 30, 16, 30, 3);
+    ctx.fill();
+  }
+  ctx.fillStyle = '#6b4a25';
+  ctx.font = '600 10.5px "Segoe UI","Microsoft YaHei",sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('居民楼', r.x + r.w / 2, r.y + 52);
+  ctx.textAlign = 'start';
+}
+
+function drawMarkers(ctx, game) {
+  const officeLabel = Network.offices.length > 1 ? '写字楼' : '写字楼 · 行人刷新';
+  Network.offices.forEach((_, i) => drawOffice(ctx, Network.markerRect('office', i), officeLabel));
+  Network.homes.forEach((_, i) => drawHome(ctx, Network.markerRect('home', i)));
+}
+
+function drawStore(ctx, s) {
+  const r = game.storeRect(s);
+  const north = s.side === 'north';
+
+  ctx.fillStyle = 'rgba(30,40,48,.18)';
+  rr(ctx, r.x + 2, r.y + 3, r.w, r.h, 3);
+  ctx.fill();
+
+  ctx.fillStyle = '#f4e7c9';
+  rr(ctx, r.x, r.y, r.w, r.h, 3);
+  ctx.fill();
+  ctx.strokeStyle = '#b08a55';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  const n = 6, sw = r.w / n;
+  const ay = north ? r.y + r.h - 4 : r.y;
+  for (let i = 0; i < n; i++) {
+    ctx.fillStyle = i % 2 ? '#e2793a' : '#f7f3e9';
+    ctx.fillRect(r.x + i * sw, ay, sw, 4);
+  }
+
+  ctx.fillStyle = 'rgba(120,96,60,.55)';
+  rr(ctx, r.x + r.w / 2 - 2.5, north ? r.y + 3 : r.y + 7, 5, 5, 1);
+  ctx.fill();
+
+  ctx.fillStyle = '#6b5436';
+  ctx.font = '600 7.5px "Segoe UI","Microsoft YaHei",sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('便利店', r.x + r.w / 2, north ? r.y + 8 : r.y + 12);
+  ctx.textAlign = 'start';
+}
+
+function drawBikeStation(ctx, k) {
+  const r = game.bikeRect(k);
+  const north = k.side === 'north';
+
+  ctx.fillStyle = 'rgba(30,40,48,.16)';
+  rr(ctx, r.x + 2, r.y + 2, r.w, r.h, 3);
+  ctx.fill();
+
+  ctx.fillStyle = '#d8ece7';
+  rr(ctx, r.x, r.y, r.w, r.h, 3);
+  ctx.fill();
+  ctx.strokeStyle = '#4f8f86';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  for (let i = 0; i < 3; i++) {
+    const cx = r.x + 6 + i * 9;
+    const cy = r.y + (north ? 6 : 6);
+    ctx.strokeStyle = '#2f8f86';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.arc(cx - 2, cy + 2, 2, 0, Math.PI * 2);
+    ctx.arc(cx + 2, cy + 2, 2, 0, Math.PI * 2);
+    ctx.moveTo(cx - 2, cy + 2);
+    ctx.lineTo(cx, cy - 1);
+    ctx.lineTo(cx + 2, cy + 2);
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = '#2f8f86';
+  ctx.font = '600 7px "Segoe UI","Microsoft YaHei",sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('单车', r.x + r.w / 2, r.y + (north ? 12 : 12));
+  ctx.textAlign = 'start';
+}
+
+function drawMall(ctx, m) {
+  const r = game.storeRect(m);
+  const north = m.side === 'north';
+
+  ctx.fillStyle = 'rgba(30,40,48,.20)';
+  rr(ctx, r.x + 2, r.y + 3, r.w, r.h, 3);
+  ctx.fill();
+
+  ctx.fillStyle = '#e9ecf2';
+  rr(ctx, r.x, r.y, r.w, r.h, 4);
+  ctx.fill();
+  ctx.strokeStyle = '#6d7d99';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  const n = 8, sw = r.w / n;
+  const ay = north ? r.y + r.h - 4 : r.y;
+  for (let i = 0; i < n; i++) {
+    ctx.fillStyle = i % 2 ? '#4f76b8' : '#f6f8fb';
+    ctx.fillRect(r.x + i * sw, ay, sw, 4);
+  }
+
+  ctx.fillStyle = 'rgba(74,96,126,.65)';
+  rr(ctx, r.x + 8, north ? r.y + 4 : r.y + 7, 6, 5, 1);
+  ctx.fill();
+  rr(ctx, r.x + r.w - 14, north ? r.y + 4 : r.y + 7, 6, 5, 1);
+  ctx.fill();
+
+  ctx.fillStyle = '#3f5477';
+  ctx.font = '700 8px "Segoe UI","Microsoft YaHei",sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('商场', r.x + r.w / 2, north ? r.y + 8 : r.y + 12);
+  ctx.textAlign = 'start';
+}
+
+function drawBridge(ctx, b) {
+  const x = b.x, y = Network.roadY;
+  const top = y - CFG.HALF - 6;
+  const bot = y + CFG.HALF + 6;
+
+  ctx.fillStyle = 'rgba(18,28,36,.20)';
+  rr(ctx, x - 8 + 3, top + 4, 16, bot - top, 4);
+  ctx.fill();
+
+  ctx.fillStyle = '#d7d4c6';
+  rr(ctx, x - 8, top, 16, bot - top, 4);
+  ctx.fill();
+  ctx.strokeStyle = '#8b9489';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  ctx.strokeStyle = '#7f8a80';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(x - 5.5, top + 4);
+  ctx.lineTo(x - 5.5, bot - 4);
+  ctx.moveTo(x + 5.5, top + 4);
+  ctx.lineTo(x + 5.5, bot - 4);
+  ctx.stroke();
+
+  ctx.fillStyle = '#c3c2b4';
+  rr(ctx, x - 12, top - 4, 24, 14, 3);
+  ctx.fill();
+  rr(ctx, x - 12, bot - 10, 24, 14, 3);
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(90,100,92,.55)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 3; i++) {
+    ctx.beginPath();
+    ctx.moveTo(x - 10, top - 1 + i * 3);
+    ctx.lineTo(x + 10, top - 1 + i * 3);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x - 10, bot - 9 + i * 3);
+    ctx.lineTo(x + 10, bot - 9 + i * 3);
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = 'rgba(40,52,44,.8)';
+  ctx.font = '600 9px "Segoe UI","Microsoft YaHei",sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('天桥', x, top - 8);
+  ctx.textAlign = 'start';
+}
+
+function drawPatienceBar(ctx, a, yOff) {
+  if (!a.maxPatience) return;
+  const p = a.pos();
+  const ratio = Math.max(0, Math.min(1, a.patience / a.maxPatience));
+  const w = 16, h = 2.6;
+  const x = p.x - w / 2, y = p.y - yOff;
+  ctx.fillStyle = 'rgba(10,16,22,.55)';
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = ratio > 0.55 ? '#57dfa6' : ratio > 0.25 ? '#f2c14e' : '#f0686b';
+  ctx.fillRect(x, y, w * ratio, h);
+}
+
+function drawTexts(ctx, game) {
+  ctx.textAlign = 'center';
+  ctx.font = '700 12px "Segoe UI","Microsoft YaHei",sans-serif';
+  for (const t of game.texts) {
+    ctx.globalAlpha = Math.max(0, 1 - t.age / 1.4);
+    ctx.fillStyle = t.color;
+    ctx.fillText(t.txt, t.x, t.y - 10 - t.age * 22);
+  }
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'start';
+}
+
 function drawScene(ctx, game) {
   gameTime = game.time;
   game.layoutHeads();
@@ -409,15 +711,36 @@ function drawScene(ctx, game) {
     ctx.fillRect(0, 0, CFG.W, CFG.H);
   }
 
-  drawBuildSites(ctx, game);
-
-  for (const site of Network.buildSites) {
-    if (site.kind === 'i') drawIntersectionSignals(ctx, game, site);
-    else drawCrossingSignals(ctx, game, site);
+  drawMarkers(ctx, game);
+  for (const s of game.stores) drawStore(ctx, s);
+  for (const m of game.malls) drawMall(ctx, m);
+  for (const k of game.bikeStations) drawBikeStation(ctx, k);
+  if (Network.layout === 'cross') {
+    drawCrossSignals(ctx, game);
+  } else {
+    for (const h of game.signals) {
+      if (h.kind === 'crossing') drawCrossing(ctx, game, h);
+    }
   }
 
-  for (const ped of game.peds) drawPed(ctx, ped, game.time);
-  for (const v of game.vehicles) drawVehicle(ctx, v);
+  for (const ped of game.peds) {
+    if (ped.onBridge || ped.state === 'inside') continue;
+    drawPed(ctx, ped, game.time);
+    drawPatienceBar(ctx, ped, 8);
+  }
+  for (const v of game.vehicles) {
+    if (v.shopping) continue;
+    drawVehicle(ctx, v);
+    drawPatienceBar(ctx, v, 13);
+  }
+  for (const b of game.bridges) drawBridge(ctx, b);
+  for (const ped of game.peds) {
+    if (!ped.onBridge || ped.state === 'inside') continue;
+    drawPed(ctx, ped, game.time);
+    drawPatienceBar(ctx, ped, 8);
+  }
+
+  drawTexts(ctx, game);
 
   // 选中灯头的金色指示环
   const sel = game.signals.find(h => h.id === game.selectedHead);

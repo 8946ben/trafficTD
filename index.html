@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23142029'/%3E%3Ccircle cx='16' cy='9' r='3' fill='%23ef5b5b'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%23f2c14e'/%3E%3Ccircle cx='16' cy='23' r='3' fill='%233ddc97'/%3E%3C/svg%3E">
-<title>绿波城市 · 交通信号规划</title>
-<link rel="stylesheet" href="css/style.css?v=9">
+<title>交通塔防 · 居民通勤</title>
+<link rel="stylesheet" href="css/style.css?v=39">
 </head>
 <body>
 <div id="app">
@@ -18,23 +18,31 @@
         <span class="lamp g"></span>
       </div>
       <div class="brand-text">
-        <h1>绿波城市</h1>
-        <p>GREEN WAVE CITY · 交通信号规划</p>
+        <h1>交通塔防</h1>
+        <p>TRAFFIC TOWER DEFENSE · 居民通勤</p>
       </div>
     </div>
 
     <div class="levelbar">
-      <span id="levelName" class="level-name">第 1 关 · 午间街区</span>
+      <div id="levelTabs" class="level-tabs">
+        <button data-level="0" class="on">1</button>
+        <button data-level="1">2</button>
+        <button data-level="2">3</button>
+        <button data-level="3">4</button>
+        <button data-level="4">5</button>
+        <button data-level="5">6</button>
+        <button data-level="6">7</button>
+      </div>
+      <span id="levelName" class="level-name">第 1 关 · 居民通勤</span>
       <div class="progress"><div id="timeFill"></div></div>
       <span id="timeLeft" class="time-left">2:00</span>
     </div>
 
     <div class="controls">
       <button id="btnPause" class="btn">暂停</button>
-      <div class="seg-ctrl" id="speedGroup">
-        <button data-speed="1" class="on">1×</button>
-        <button data-speed="2">2×</button>
-        <button data-speed="3">3×</button>
+      <div class="speed-ctl">
+        <input id="speedRange" type="range" min="1" max="10" step="1" value="1">
+        <span id="speedVal">1×</span>
       </div>
       <button id="btnRestart" class="btn">重开</button>
     </div>
@@ -44,84 +52,92 @@
     <div id="stage">
       <canvas id="game" aria-label="城市路网地图"></canvas>
       <div id="toast" class="toast"></div>
-      <div id="hint" class="hint">先建造信号灯，再点「开始运营」</div>
+      <div id="hint" class="hint">点击街道放置人行横道，再点灯头调时</div>
 
-      <button id="buildBtn" class="build-btn">＋ 建造信号灯</button>
-      <button id="startCta" class="start-cta">开始运营 →</button>
+      <div class="hud">
+        <div class="hud-chip">
+          <span>建造资金</span>
+          <b id="hudFunds">30</b>
+        </div>
+        <div class="hud-chip rep">
+          <span>满意度</span>
+          <b id="hudRep">100</b>
+          <i class="hud-bar"><em id="hudRepFill"></em></i>
+        </div>
+      </div>
 
       <div id="buildPop" class="build-pop hidden">
         <div class="bp-head">
-          <span id="bpTitle">路口</span>
+          <span id="bpTitle">过街口</span>
           <button id="bpClose" class="bp-close">×</button>
         </div>
         <div class="bp-grid" id="bpGrid"></div>
-        <div class="bp-note">一次可添加多个灯头；点空白处关闭。</div>
+        <div class="bp-note" id="bpNote">点击街道空地可再次打开。</div>
       </div>
 
       <div id="headPanel" class="head-panel hidden">
         <button id="hpClose" class="hp-close">×</button>
-        <div class="hp-title" id="hpTitle">路口 · 灯头</div>
-        <div class="hp-sub"><span id="hpPhase">绿灯</span><span id="hpCycle">周期 60s</span></div>
+        <div class="hp-title" id="hpTitle">过街口 · 行人过街灯</div>
+        <div class="hp-sub"><span id="hpPhase">行人通行</span><span id="hpCycle">周期 60s</span></div>
         <canvas id="hpBar" width="472" height="36"></canvas>
         <div class="hp-row">
           <span>绿灯时长</span>
           <button class="hp-step" data-hp="green" data-dir="-1">−</button>
-          <b><span id="hpGreen">20</span>s</b>
+          <b class="hp-num"><input id="hpGreen" type="number" min="1" max="999" step="1" value="16">s</b>
           <button class="hp-step" data-hp="green" data-dir="1">+</button>
         </div>
         <div class="hp-row">
           <span>起始时刻</span>
           <button class="hp-step" data-hp="start" data-dir="-1">−</button>
-          <b><span id="hpStart">0</span>s</b>
+          <b class="hp-num"><input id="hpStart" type="number" min="0" max="59" step="1" value="0">s</b>
           <button class="hp-step" data-hp="start" data-dir="1">+</button>
         </div>
         <div class="hp-note" id="hpNote"></div>
-        <div class="hp-actions"><button id="hpRemove" class="hp-remove">拆除信号</button></div>
+        <div class="hp-actions"><button id="hpRemove" class="hp-remove">拆除返还 12</button></div>
       </div>
     </div>
 
     <aside id="panel">
       <section class="card score-card">
         <div class="score-top">
-          <span class="card-title">实时评分</span>
-          <span id="gradeTag" class="grade">—</span>
+          <span class="card-title">建造资金</span>
+          <span id="repTag" class="tag">满意度 100</span>
         </div>
-        <div class="score-num"><span id="scoreValue">--</span><em>分</em></div>
-        <div class="score-sub">综合平均等待 <b id="avgWait">—</b> 秒</div>
+        <div class="score-num"><span id="fundsValue">30</span><em>资金</em></div>
+        <div class="rep-line">
+          <span>满意度</span>
+          <div class="rep-bar"><i id="repFill"></i></div>
+          <b id="repValue">100</b>
+        </div>
+        <div class="score-sub">居民到达 <b id="arrivedVal">0</b> · 流失 <b id="lostVal">0</b></div>
       </section>
 
       <section class="card">
-        <div class="card-title">实时指标 <span class="muted">平均等待 / 已通过</span></div>
+        <div class="card-title">实时居民 <span class="muted">在途 / 到达</span></div>
         <div class="metrics">
           <div class="metric">
             <span class="dot car"></span><span class="mname">机动车</span>
-            <span class="mwait"><b id="carWait">0.0</b>s</span>
-            <span class="mdone" id="carDone">0 通过</span>
+            <span class="mwait"><b id="carNow">0</b> 在途</span>
+            <span class="mdone"><b id="carArr">0</b> 到达</span>
           </div>
           <div class="metric">
             <span class="dot bike"></span><span class="mname">非机动车</span>
-            <span class="mwait"><b id="bikeWait">0.0</b>s</span>
-            <span class="mdone" id="bikeDone">0 通过</span>
+            <span class="mwait"><b id="bikeNow">0</b> 在途</span>
+            <span class="mdone"><b id="bikeArr">0</b> 到达</span>
           </div>
           <div class="metric">
             <span class="dot ped"></span><span class="mname">行人</span>
-            <span class="mwait"><b id="pedWait">0.0</b>s</span>
-            <span class="mdone" id="pedDone">0 通过</span>
-          </div>
-          <div class="metric">
-            <span class="dot conflict"></span><span class="mname">冲突</span>
-            <span class="mwait"><b id="conflictVal">0</b>次</span>
-            <span class="mdone">交叠扣分</span>
+            <span class="mwait"><b id="pedNow">0</b> 在途</span>
+            <span class="mdone"><b id="pedArr">0</b> 到达</span>
           </div>
         </div>
+        <div class="field-note">移动耗耐心，等待按 3 倍耗 · 耐心为负 <b id="negVal">0</b> 位</div>
       </section>
 
       <section class="card">
-        <div class="card-title">信号灯</div>
-        <div class="empty">
-          点地图上的灯头打开配时浮窗；点左下角「建造信号灯」在路口添加灯头。
-          每个灯头独立计时（60 秒周期），冲突方向同时绿灯会产生冲突扣分。
-        </div>
+        <div class="card-title">建造清单 <span class="muted">本关可建</span></div>
+        <div class="build-list" id="buildList"></div>
+        <div class="field-note" id="buildNote">资金来自居民到达时的剩余耐心；建造会立刻扣款。</div>
       </section>
 
       <section class="card speed-card">
@@ -149,16 +165,12 @@
           <b><span id="speedSdVal">10</span><small>%</small></b>
           <button class="step" data-spd="sd" data-dir="1">+</button>
         </div>
-        <div class="field-note">调整立即作用于在途与后续进入的个体。初始离散度参考实测：行人约 19%，机动车约 10%。</div>
+        <div class="field-note">调整立即作用于在途与后续进入的个体。</div>
       </section>
 
       <section class="card tips">
-        <div class="card-title">规划要诀</div>
-        <ul id="tipList">
-          <li>绿灯越长该方向排空越快，但另一方向的等待也会变长。</li>
-          <li>相位差为正表示比基准晚放行；主车流下游依次晚 8～10 秒，便能形成“绿波”。</li>
-          <li>行人要在绿灯剩余时间足够时才能开始过街。</li>
-        </ul>
+        <div class="card-title">运营要诀</div>
+        <ul id="tipList"></ul>
       </section>
     </aside>
   </main>
@@ -168,11 +180,11 @@
   <div class="modal-card" id="modalCard"></div>
 </div>
 
-<script src="js/config.js?v=9"></script>
-<script src="js/signals.js?v=9"></script>
-<script src="js/network.js?v=9"></script>
-<script src="js/agents.js?v=9"></script>
-<script src="js/render.js?v=9"></script>
-<script src="js/game.js?v=9"></script>
+<script src="js/config.js?v=39"></script>
+<script src="js/signals.js?v=39"></script>
+<script src="js/network.js?v=39"></script>
+<script src="js/agents.js?v=39"></script>
+<script src="js/render.js?v=39"></script>
+<script src="js/game.js?v=39"></script>
 </body>
 </html>

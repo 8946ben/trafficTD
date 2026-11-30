@@ -3,8 +3,8 @@
 /* ============================================================
    信号灯头（SignalHead）
    - 每个灯头只控制一种流向：纵向直行 / 横向直行 / 转向 / 行人
-   - 独立配时：固定 60s 周期，可设绿灯时长与起始时刻
-   - 绿灯窗口末 3 秒为黄灯
+   - 独立配时：绿灯 1–999s，可设起始时刻
+   - 周期 = max(60s, 绿灯 + 黄灯 + 1s)，绿灯窗口末 3 秒为黄灯
    ============================================================ */
 
 class SignalHead {
@@ -12,7 +12,8 @@ class SignalHead {
     this.id = def.id;
     this.kind = def.kind;          // 'vehicle' | 'ped' | 'crossing'
     this.move = def.move;          // 'ns' | 'ew' | 'turn' | 'ped' | 'crossing'
-    this.loc = def.loc;            // {type:'i',ix,iy} | {type:'c',i}
+    this.loc = def.loc;            // {type:'c',x}
+    this.x = def.x !== undefined ? def.x : def.anchorX;
     this.anchorX = def.anchorX;
     this.anchorY = def.anchorY;
     this.badgeX = def.badgeX || 0;
@@ -23,8 +24,11 @@ class SignalHead {
     this.green = def.green;
     this.start = def.start;
     this.label = def.label;
-    this.cycle = 60;
     this.yellow = 3;
+  }
+
+  get cycle() {
+    return Math.max(CFG.SIGNAL_CYCLE, this.green + this.yellow + 1);
   }
 
   local(t) {
@@ -43,5 +47,12 @@ class SignalHead {
     if (l < this.green) return this.green - l;
     if (l < this.green + this.yellow) return this.green + this.yellow - l;
     return 0;
+  }
+
+  timeLeft(t) {
+    const l = this.local(t);
+    if (l < this.green) return { phase: 'green', sec: this.green - l };
+    if (l < this.green + this.yellow) return { phase: 'yellow', sec: this.green + this.yellow - l };
+    return { phase: 'red', sec: this.cycle - l };
   }
 }

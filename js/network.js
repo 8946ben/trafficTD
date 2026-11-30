@@ -77,12 +77,19 @@ const Network = {
     this.roadY = level.roadY || 0;
 
     if (this.layout === 'single') {
-      this.crossings = (level.crossings || []).map((x, i) => ({ x, y: level.roadY, i }));
-      this.buildSites = this.crossings.map(c => ({
-        kind: 'c', i: c.i, x: c.x, y: c.y, name: `过街口 ${c.i + 1}`
-      }));
+      this.offices = level.offices.map(p => ({ x: p.x, y: p.y, home: p.home || 0 }));
+      this.homes = level.homes.map(p => ({ x: p.x, y: p.y }));
+      this.crossMinX = level.crossMinX;
+      this.crossMaxX = level.crossMaxX;
       this.makeSingleBlocks(level.seed);
-      this.makeSinglePedRoutes();
+    } else if (this.layout === 'cross') {
+      this.cross = { x: level.crossX || CFG.W / 2, y: this.roadY };
+      this.offices = level.offices.map(p => ({ x: p.x, y: p.y }));
+      this.homes = level.homes.map(p => ({ x: p.x, y: p.y }));
+      this.intersections.push({
+        ix: 0, iy: 0, x: this.cross.x, y: this.cross.y, name: '中央路口'
+      });
+      this.makeCrossBlocks(level.seed);
     } else {
       for (let iy = 0; iy < CFG.ROWS; iy++) {
         for (let ix = 0; ix < CFG.COLS; ix++) {
@@ -97,13 +104,14 @@ const Network = {
   },
 
   /* ---------------- 街区 ---------------- */
-  makeBlock(x, y, w, h, rng) {
+  makeBlock(x, y, w, h, rng, noPark) {
     const pad = 7;
     const bx = x + pad, by = y + pad;
     const bw = w - pad * 2, bh = h - pad * 2;
     const block = { x, y, w, h, buildings: [], trees: [], park: false };
+    const parkRoll = rng();
 
-    if (rng() < 0.15 && bw > 90 && bh > 80) {
+    if (parkRoll < 0.15 && !noPark && bw > 90 && bh > 80) {
       block.park = true;
       const n = 4 + Math.floor(rng() * 4);
       for (let i = 0; i < n; i++) {
@@ -170,15 +178,37 @@ const Network = {
     }
   },
 
+  markerRect(kind, i) {
+    const m = CFG.MARKERS[kind];
+    const p = (kind === 'office' ? this.offices : this.homes)[i];
+    return { x: p.x + m.dx, y: p.y + m.dy, w: m.w, h: m.h };
+  },
+
+  markerZone(kind, i) {
+    const r = this.markerRect(kind, i);
+    return { x: r.x - 3, y: r.y - 3, w: r.w + 6, h: r.h + 6 };
+  },
+
   makeSingleBlocks(seed) {
     const rng = mulberry32(seed);
     const xs = [0, 125, 250, 375, 500, 625, 750, 875, CFG.W];
     const bands = [[0, this.roadY - CFG.HALF], [this.roadY + CFG.HALF, CFG.H]];
+    const zones = [
+      ...this.offices.map((_, i) => this.markerZone('office', i)),
+      ...this.homes.map((_, i) => this.markerZone('home', i))
+    ];
+    const hits = (b, z) =>
+      b.x < z.x + z.w && b.x + b.w > z.x && b.y < z.y + z.h && b.y + b.h > z.y;
+
     for (const [y0, y1] of bands) {
       const h = y1 - y0;
       if (h < 56) continue;
       for (let i = 0; i < xs.length - 1; i++) {
-        this.blocks.push(this.makeBlock(xs[i], y0, xs[i + 1] - xs[i], h, rng));
+        const bx = xs[i], bw = xs[i + 1] - bx;
+        const noPark = zones.some(z => hits({ x: bx, y: y0, w: bw, h }, z));
+        const block = this.makeBlock(bx, y0, bw, h, rng, noPark);
+        block.buildings = block.buildings.filter(b => !zones.some(z => hits(b, z)));
+        this.blocks.push(block);
       }
     }
   },
@@ -267,25 +297,66 @@ const Network = {
     }
   },
 
-  makeSinglePedRoutes() {
-    for (const side of [-1, 1]) {
-      for (const dir of [1, -1]) {
-        for (const c of this.crossings) {
-          const cx = c.x;
-          const walkY = this.roadY + side * CFG.WALK_OFF;
-          const otherY = this.roadY - side * CFG.WALK_OFF;
-          const startX = dir > 0 ? -20 : CFG.W + 20;
-          const endX = cx + dir * 150;
+  makeCrossBlocks(seed) {
+    const rng = mulberry32(seed);
+    const cx = this.cross.x, cy = this.cross.y;
+    const xsL = [0, 125, 250, 375, cx - CFG.HALF];
+    const xsR = [cx + CFG.HALF, 625, 750, 875, CFG.W];
+    const ysT = [0, 122, 244, cy - CFG.HALF];
+    const ysB = [cy + CFG.HALF, 543, 651, CFG.H];
+    const zones = [
+      ...this.offices.map((_, i) => this.markerZone('office', i)),
+      ...this.homes.map((_, i) => this.markerZone('home', i))
+    ];
+    const hits = (b, z) =>
+      b.x < z.x + z.w && b.x + b.w > z.x && b.y < z.y + z.h && b.y + b.h > z.y;
 
-          const legs = [
-            { kind: 'walk', pts: [[startX, walkY], [cx, walkY]] },
-            { kind: 'cross', pts: [[cx, walkY], [cx, otherY]], loc: { type: 'c', i: c.i } },
-            { kind: 'walk', pts: [[cx, otherY], [endX, otherY]] }
-          ];
-          this.addPedRoute(`ped-S-${side}-${dir}-${c.i}`, legs);
+    for (const xs of [xsL, xsR]) {
+      for (const ys of [ysT, ysB]) {
+        for (let i = 0; i < xs.length - 1; i++) {
+          for (let j = 0; j < ys.length - 1; j++) {
+            const x = xs[i], y = ys[j];
+            const w = xs[i + 1] - x, h = ys[j + 1] - y;
+            if (w < 56 || h < 56) continue;
+            const noPark = zones.some(z => hits({ x, y, w, h }, z));
+            const block = this.makeBlock(x, y, w, h, rng, noPark);
+            block.buildings = block.buildings.filter(b => !zones.some(z => hits(b, z)));
+            this.blocks.push(block);
+          }
         }
       }
     }
+  },
+
+  crossPedSegments(level, homeIdx) {
+    const cx = this.cross.x, cy = this.cross.y;
+    const northY = cy - CFG.HALF + 4;
+    const southY = cy + CFG.HALF - 4;
+    const westX = cx - CFG.HALF + 4;
+    const eastX = cx + CFG.HALF - 4;
+    const ox = this.offices[0].x;
+    const home = this.homes[homeIdx];
+    const homeY = homeIdx === 0 ? home.y + CFG.MARKERS.home.h : home.y;
+    const segs = [
+      { type: 'walk', x: ox, y: northY },
+      { type: 'walk', x: westX, y: northY }
+    ];
+
+    if (homeIdx === 0) {
+      segs.push({ type: 'cross', x: eastX, y: northY, head: 'pedew' });
+      segs.push({ type: 'walk', x: home.x, y: northY });
+      segs.push({ type: 'walk', x: home.x, y: homeY });
+    } else if (homeIdx === 1) {
+      segs.push({ type: 'cross', x: westX, y: southY, head: 'pedns' });
+      segs.push({ type: 'walk', x: home.x, y: southY });
+      segs.push({ type: 'walk', x: home.x, y: home.y });
+    } else {
+      segs.push({ type: 'cross', x: eastX, y: northY, head: 'pedew' });
+      segs.push({ type: 'cross', x: eastX, y: southY, head: 'pedns' });
+      segs.push({ type: 'walk', x: home.x, y: southY });
+      segs.push({ type: 'walk', x: home.x, y: home.y });
+    }
+    return segs;
   },
 
   /* ---------------- 车辆路线 ---------------- */
@@ -299,28 +370,97 @@ const Network = {
 
   makeSingleRoute(kind) {
     const off = kind === 'car' ? CFG.CAR_OFF : CFG.BIKE_OFF;
-    const east = Math.random() < 0.5;
-    const dir = east ? 'E' : 'W';
-    const y = this.roadY + (east ? off : -off);
-    const sx = east ? -24 : CFG.W + 24;
-    const ex = east ? CFG.W + 24 : -24;
+    const y = this.roadY + off;
+    const sx = -24;
+    const ex = CFG.W + 24;
 
-    const stops = this.crossings.map(c => {
-      const stopX = east ? c.x - CFG.XING_STOP : c.x + CFG.XING_STOP;
-      return {
-        s: Math.abs(stopX - sx),
-        headType: 'crossing',
-        ci: c.i,
-        move: 'crossing',
-        axisHead: 'crossing'
-      };
-    }).sort((a, b) => a.s - b.s);
+    return this.finishRoute([[sx, y], [ex, y]], [], 'E');
+  },
 
-    return this.finishRoute([[sx, y], [ex, y]], stops, dir);
+  makeCrossRoute(kind, level) {
+    const off = kind === 'car' ? CFG.CAR_OFF : CFG.BIKE_OFF;
+    const cx = this.cross.x, cy = this.cross.y;
+    const w = (level && level.weights) || {};
+    const dirs = [['E', w.E || 1], ['W', w.W || 1], ['S', w.S || 1], ['N', w.N || 1]];
+    let totalW = 0;
+    for (const d of dirs) totalW += d[1];
+    let r = Math.random() * totalW, dir = 'E';
+    for (const d of dirs) { r -= d[1]; if (r <= 0) { dir = d[0]; break; } }
+
+    const turnProb = level && level.turnProb !== undefined ? level.turnProb : 0.35;
+    const roll = Math.random();
+    const move = roll < 1 - turnProb ? 'through' : roll < 1 - turnProb / 2 ? 'right' : 'left';
+
+    const start = {
+      E: [-24, cy + off], W: [CFG.W + 24, cy - off],
+      S: [cx + off, -24], N: [cx - off, CFG.H + 24]
+    }[dir];
+    const approach = {
+      E: [cx - CFG.STOP_OFF, cy + off], W: [cx + CFG.STOP_OFF, cy - off],
+      S: [cx + off, cy - CFG.STOP_OFF], N: [cx - off, cy + CFG.STOP_OFF]
+    }[dir];
+    const entry = {
+      E: [cx - CFG.HALF, cy + off], W: [cx + CFG.HALF, cy - off],
+      S: [cx + off, cy - CFG.HALF], N: [cx - off, cy + CFG.HALF]
+    }[dir];
+
+    const pts = [start, approach];
+    const len = dist2(start[0], start[1], approach[0], approach[1]);
+    const stops = [{
+      s: len,
+      headType: move === 'through' ? (dir === 'E' || dir === 'W' ? 'ew' : 'ns') : 'turn',
+      move
+    }];
+    pts.push(entry);
+
+    let endDir = dir;
+    if (move === 'through') {
+      const exit = {
+        E: [cx + CFG.HALF, cy + off], W: [cx - CFG.HALF, cy - off],
+        S: [cx + off, cy + CFG.HALF], N: [cx - off, cy - CFG.HALF]
+      }[dir];
+      const edge = {
+        E: [CFG.W + 24, cy + off], W: [-24, cy - off],
+        S: [cx + off, CFG.H + 24], N: [cx - off, -24]
+      }[dir];
+      pts.push(exit, edge);
+    } else {
+      const nd = move === 'right' ? RIGHT_OF[dir] : LEFT_OF[dir];
+      endDir = nd;
+      const ex = entry[0], ey = entry[1];
+      let tx, ty;
+      if (nd === 'E') { tx = cx + CFG.HALF; ty = cy + off; }
+      else if (nd === 'W') { tx = cx - CFG.HALF; ty = cy - off; }
+      else if (nd === 'N') { tx = cx + off; ty = cy - CFG.HALF; }
+      else { tx = cx - off; ty = cy + CFG.HALF; }
+
+      const newAxis = (nd === 'E' || nd === 'W') ? 'H' : 'V';
+      let cpx, cpy;
+      if (newAxis === 'V') { cpx = laneX(nd, cx, off); cpy = ey; }
+      else { cpx = ex; cpy = laneY(nd, cy, off); }
+
+      const N = 8;
+      for (let i = 1; i <= N; i++) {
+        const t = i / N, u = 1 - t;
+        pts.push([
+          u * u * ex + 2 * u * t * cpx + t * t * tx,
+          u * u * ey + 2 * u * t * cpy + t * t * ty
+        ]);
+      }
+
+      const edge = {
+        E: [CFG.W + 24, cy + off], W: [-24, cy - off],
+        S: [cx - off, CFG.H + 24], N: [cx + off, -24]
+      }[nd];
+      pts.push(edge);
+    }
+
+    return this.finishRoute(pts, stops, endDir);
   },
 
   makeRoute(kind, level) {
     if (this.layout === 'single') return this.makeSingleRoute(kind);
+    if (this.layout === 'cross') return this.makeCrossRoute(kind, level);
 
     const off = kind === 'car' ? CFG.CAR_OFF : CFG.BIKE_OFF;
     const w = (level && level.weights) || {};
